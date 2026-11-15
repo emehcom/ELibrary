@@ -78,10 +78,16 @@ function publishReadingContext(context: ActiveReadingContext | null) {
   );
 }
 
-function getTouchDistance(touches: TouchList) {
-  const dx = touches[0].clientX - touches[1].clientX;
-  const dy = touches[0].clientY - touches[1].clientY;
-  return Math.sqrt(dx * dx + dy * dy);
+function getTouchDistance(touches: React.TouchList) {
+  if (touches.length < 2) return 0;
+
+  const first = touches[0];
+  const second = touches[1];
+
+  return Math.hypot(
+    second.clientX - first.clientX,
+    second.clientY - first.clientY,
+  );
 }
 
 export default function Reader() {
