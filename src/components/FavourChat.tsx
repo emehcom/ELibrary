@@ -1,4 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useState,
+  useRef,
+  type FormEvent,
+  type PointerEvent,
+} from "react";
 import {
   Bot,
   MessageCircle,
@@ -36,6 +42,65 @@ export default function FavourChat({ userId }: FavourChatProps) {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+
+const [launcherPosition, setLauncherPosition] = useState<{
+  x: number | null;
+  y: number | null;
+}>({ x: null, y: null });
+
+const dragRef = useRef({
+  active: false,
+  offsetX: 0,
+  offsetY: 0,
+  moved: false,
+});
+
+function handleLauncherPointerDown(event: PointerEvent<HTMLButtonElement>) {
+  const rect = event.currentTarget.getBoundingClientRect();
+
+  dragRef.current = {
+    active: true,
+    offsetX: event.clientX - rect.left,
+    offsetY: event.clientY - rect.top,
+    moved: false,
+  };
+
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+
+function handleLauncherPointerMove(event: PointerEvent<HTMLButtonElement>) {
+  if (!dragRef.current.active) return;
+
+  const button = event.currentTarget;
+  const rect = button.getBoundingClientRect();
+
+  const x = Math.max(
+    0,
+    Math.min(
+      window.innerWidth - rect.width,
+      event.clientX - dragRef.current.offsetX,
+    ),
+  );
+
+  const y = Math.max(
+    0,
+    Math.min(
+      window.innerHeight - rect.height,
+      event.clientY - dragRef.current.offsetY,
+    ),
+  );
+
+  dragRef.current.moved = true;
+  setLauncherPosition({ x, y });
+}
+
+function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
+  dragRef.current.active = false;
+
+  if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+    event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+}
   const [readingContext, setReadingContext] =
     useState<ActiveReadingContext | null>(null);
 
@@ -367,20 +432,41 @@ export default function FavourChat({ userId }: FavourChatProps) {
         </section>
       )}
 
-      <button
-        type="button"
-        className="favour-launcher"
-        onClick={() => {
-          setOpen((current) => !current);
-          setNotice("");
-        }}
-        aria-label={open ? "Close Favour" : "Open Favour"}
-        aria-expanded={open}
-        title="Chat with Favour"
-      >
-        {open ? <X size={23} /> : <MessageCircle size={23} />}
-        {!open && <span>Favour</span>}
-      </button>
+      
+<button
+  type="button"
+  className="favour-launcher"
+  style={
+    launcherPosition.x !== null && launcherPosition.y !== null
+      ? {
+          position: "fixed",
+          left: launcherPosition.x,
+          top: launcherPosition.y,
+          right: "auto",
+          bottom: "auto",
+        }
+      : undefined
+  }
+  onPointerDown={handleLauncherPointerDown}
+  onPointerMove={handleLauncherPointerMove}
+  onPointerUp={handleLauncherPointerUp}
+  onPointerCancel={handleLauncherPointerUp}
+  onClick={() => {
+    if (dragRef.current.moved) {
+      dragRef.current.moved = false;
+      return;
+    }
+
+    setOpen((current) => !current);
+    setNotice("");
+  }}
+  aria-label={open ? "Close Favour" : "Open Favour"}
+  aria-expanded={open}
+  title="Drag to move Favour or tap to open"
+>
+  {open ? <X size={23} /> : <MessageCircle size={23} />}
+  {!open && <span>Favour</span>}
+</button>
     </div>
   );
 }

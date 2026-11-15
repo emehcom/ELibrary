@@ -1,13 +1,9 @@
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   ArrowLeft,
-  Download,
-  Minus,
-  Plus,
-  ChevronLeft,
-  ChevronRight,
   Volume2,
   Pause,
   Play,
@@ -42,7 +38,10 @@ type ActiveReadingContext = {
 
 const MAX_SPEECH_CHUNK_LENGTH = 1400;
 
-function splitTextIntoChunks(text: string, maxLength = MAX_SPEECH_CHUNK_LENGTH) {
+function splitTextIntoChunks(
+  text: string,
+  maxLength = MAX_SPEECH_CHUNK_LENGTH,
+) {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) return [];
 
@@ -58,9 +57,15 @@ function splitTextIntoChunks(text: string, maxLength = MAX_SPEECH_CHUNK_LENGTH) 
 
     if (splitAt < 1) splitAt = maxLength;
 
-    const includeBoundary = remaining[splitAt] === ". " ? 1 : 0;
-    chunks.push(remaining.slice(0, splitAt + includeBoundary).trim());
-    remaining = remaining.slice(splitAt + includeBoundary).trim();
+    const end =
+      remaining[splitAt] === "."
+        ? splitAt + 1
+        : splitAt;
+
+    chunks.push(remaining.slice(0, end).trim());
+    remaining = remaining.slice(
+      remaining[splitAt] === "." ? end + 1 : end,
+    ).trim();
   }
 
   if (remaining) chunks.push(remaining);
@@ -71,6 +76,12 @@ function publishReadingContext(context: ActiveReadingContext | null) {
   window.dispatchEvent(
     new CustomEvent("elibrary:reading-context", { detail: context }),
   );
+}
+
+function getTouchDistance(touches: TouchList) {
+  const dx = touches[0].clientX - touches[1].clientX;
+  const dy = touches[0].clientY - touches[1].clientY;
+  return Math.sqrt(dx * dx + dy * dy);
 }
 
 export default function Reader() {
@@ -95,6 +106,22 @@ export default function Reader() {
   const speechQueueRef = useRef<SpeechChunk[]>([]);
   const speechIndexRef = useRef(0);
   const speechSessionRef = useRef(0);
+  const pinchDistanceRef = useRef<number | null>(null);
+  const pinchScaleRef = useRef(1);
+
+  const scrollToPage = useCallback((page: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const target = stage.querySelector<HTMLElement>(
+      `[data-page-number="${page}"]`,
+    );
+
+    target?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }, []);
 
   useEffect(() => {
     const element = stageRef.current;
@@ -107,6 +134,41 @@ export default function Reader() {
     observer.observe(element);
     return () => observer.disconnect();
   }, [loading, url]);
+
+  // Detect the page currently visible while scrolling.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !numPages) return;
+
+    const pages = stage.querySelectorAll<HTMLElement>(".pdf-page-shell");
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort(
+            (a, b) =>
+              b.intersectionRatio - a.intersectionRatio,
+          );
+
+        if (visible[0]) {
+          const page = Number(
+            (visible[0].target as HTMLElement).dataset.pageNumber,
+          );
+
+          if (page) setPageNumber(page);
+        }
+      },
+      {
+        root: stage,
+        threshold: [0.15, 0.35, 0.55, 0.75],
+      },
+    );
+
+    pages.forEach((page) => observer.observe(page));
+
+    return () => observer.disconnect();
+  }, [numPages, url, stageWidth, scale, pdfLoading]);
 
   const stopSpeaking = useCallback(() => {
     speechSessionRef.current += 1;
@@ -130,6 +192,8 @@ export default function Reader() {
       setUrl("");
       setBook(null);
       setPdfLoading(true);
+      setNumPages(0);
+      setPageNumber(1);
 
       if (!id) {
         setError("Book not found.");
@@ -173,8 +237,6 @@ export default function Reader() {
       } else {
         setUrl(data.signedUrl);
         setPdfLoading(true);
-        setPageNumber(1);
-        setNumPages(0);
       }
 
       setLoading(false);
@@ -189,7 +251,7 @@ export default function Reader() {
     };
   }, [id, stopSpeaking]);
 
-  // Publish the text and metadata for the page currently displayed in Reader.
+  // Keep Favour updated with the page currently being read.
   useEffect(() => {
     let cancelled = false;
 
@@ -222,13 +284,6 @@ export default function Reader() {
       } catch (cause) {
         if (!cancelled) {
           console.error("Could not extract the current reading page:", cause);
-          publishReadingContext({
-            bookId: book.id,
-            bookTitle: book.title,
-            bookAuthor: book.author ?? "Unknown author",
-            currentPage: pageNumber,
-            pageText: "",
-          });
         }
       }
     }
@@ -240,40 +295,45 @@ export default function Reader() {
     };
   }, [book, url, pdfLoading, pageNumber]);
 
-  const speakChunk = useCallback((index: number, session: number) => {
-    const chunk = speechQueueRef.current[index];
+  const speakChunk = useCallback(
+    (index: number, session: number) => {
+      const chunk = speechQueueRef.current[index];
 
-    if (!chunk || session !== speechSessionRef.current) {
-      if (session === speechSessionRef.current) {
-        setSpeechStatus("idle");
-        speechQueueRef.current = [];
-        speechIndexRef.current = 0;
+      if (!chunk || session !== speechSessionRef.current) {
+        if (session === speechSessionRef.current) {
+          setSpeechStatus("idle");
+          speechQueueRef.current = [];
+          speechIndexRef.current = 0;
+        }
+        return;
       }
-      return;
-    }
 
-    speechIndexRef.current = index;
-    setPageNumber(chunk.page);
+      speechIndexRef.current = index;
+      setPageNumber(chunk.page);
+      scrollToPage(chunk.page);
 
-    const utterance = new SpeechSynthesisUtterance(chunk.text);
-    utterance.rate = 1;
-    utterance.pitch = 1;
+      const utterance = new SpeechSynthesisUtterance(chunk.text);
+      utterance.rate = 1;
+      utterance.pitch = 1;
 
-    utterance.onend = () => {
-      if (session !== speechSessionRef.current) return;
-      speakChunk(index + 1, session);
-    };
+      utterance.onend = () => {
+        if (session !== speechSessionRef.current) return;
+        speakChunk(index + 1, session);
+      };
 
-    utterance.onerror = (event) => {
-      if (session !== speechSessionRef.current) return;
-      if (event.error !== "canceled" && event.error !== "interrupted") {
-        setSpeechError("Audio reading stopped unexpectedly. Try speaking again.");
-        setSpeechStatus("idle");
-      }
-    };
+      utterance.onerror = (event) => {
+        if (session !== speechSessionRef.current) return;
 
-    window.speechSynthesis.speak(utterance);
-  }, []);
+        if (event.error !== "canceled" && event.error !== "interrupted") {
+          setSpeechError("Audio reading stopped unexpectedly. Try again.");
+          setSpeechStatus("idle");
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [scrollToPage],
+  );
 
   const startSpeaking = useCallback(async () => {
     if (!pdfRef.current || speechPreparing) return;
@@ -283,6 +343,8 @@ export default function Reader() {
       return;
     }
 
+    const session = ++speechSessionRef.current;
+
     setSpeechError("");
     setSpeechPreparing(true);
 
@@ -291,6 +353,8 @@ export default function Reader() {
       const queue: SpeechChunk[] = [];
 
       for (let pageIndex = 1; pageIndex <= pdf.numPages; pageIndex += 1) {
+        if (session !== speechSessionRef.current) return;
+
         const page = await pdf.getPage(pageIndex);
         const textContent = await page.getTextContent();
         const pageText = textContent.items
@@ -304,9 +368,11 @@ export default function Reader() {
         }
       }
 
+      if (session !== speechSessionRef.current) return;
+
       if (queue.length === 0) {
         setSpeechError(
-          "No selectable text was found in this PDF. Scanned PDFs need OCR before they can be read aloud.",
+          "No selectable text was found. Scanned PDFs need OCR before they can be read aloud.",
         );
         setSpeechPreparing(false);
         return;
@@ -316,12 +382,13 @@ export default function Reader() {
       speechIndexRef.current = 0;
       window.speechSynthesis.cancel();
 
-      const session = ++speechSessionRef.current;
       setSpeechPreparing(false);
       setSpeechStatus("speaking");
       speakChunk(0, session);
     } catch (cause) {
-      console.error("Could not extract PDF text for audio reading:", cause);
+      if (session !== speechSessionRef.current) return;
+
+      console.error("Could not extract PDF text:", cause);
       setSpeechError("Could not prepare this PDF for audio reading.");
       setSpeechPreparing(false);
       setSpeechStatus("idle");
@@ -341,7 +408,7 @@ export default function Reader() {
   }, [speechStatus]);
 
   const restartSpeaking = useCallback(() => {
-    if (speechQueueRef.current.length === 0) return;
+    if (!speechQueueRef.current.length) return;
 
     window.speechSynthesis.cancel();
     const session = ++speechSessionRef.current;
@@ -367,73 +434,93 @@ export default function Reader() {
     publishReadingContext(null);
   }, []);
 
-  const pageWidth = Math.max(
-    1,
-    Math.min(Math.max(stageWidth - 32, 280), 850) * scale,
-  );
+  // Pinch-to-zoom using two fingers.
+  function handleTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    if (event.touches.length === 2) {
+      pinchDistanceRef.current = getTouchDistance(event.touches);
+      pinchScaleRef.current = scale;
+    }
+  }
 
-  async function downloadPdf() {
-    if (!book?.allow_download) return;
-
-    setError("");
-
-    const { data, error: downloadError } =
-      await supabase.functions.invoke("get-book-url", {
-        body: { bookId: book.id, action: "download" },
-      });
-
-    if (downloadError || !data?.signedUrl) {
-      setError(downloadError?.message || "Download unavailable.");
+  function handleTouchMove(event: React.TouchEvent<HTMLDivElement>) {
+    if (event.touches.length !== 2 || pinchDistanceRef.current === null) {
       return;
     }
 
-    window.location.assign(data.signedUrl);
+    event.preventDefault();
+
+    const currentDistance = getTouchDistance(event.touches);
+    const ratio = currentDistance / pinchDistanceRef.current;
+
+    setScale(
+      Math.min(2.5, Math.max(0.65, pinchScaleRef.current * ratio)),
+    );
   }
+
+  function handleTouchEnd() {
+    pinchDistanceRef.current = null;
+  }
+
+  const pageWidth = Math.max(1, (stageWidth - 2) * scale);
 
   return (
     <div className="reader-page">
       <header className="reader-toolbar">
-        <Link to={`/books/${id}`} className="reader-back">
-          <ArrowLeft size={17} />
-          <span>Book details</span>
+        <Link to={`/books/${id}`} className="reader-back" aria-label="Back to book details">
+          <ArrowLeft size={20} />
         </Link>
 
-        <div className="reader-title">{book?.title || "PDF reader"}</div>
-
-        <div className="reader-controls">
-          <button
-            className="icon-button"
-            onClick={() => setScale((v) => Math.max(0.6, v - 0.1))}
-            title="Zoom out"
-            aria-label="Zoom out"
-            disabled={!url}
-          >
-            <Minus size={17} />
-          </button>
-
-          <span className="zoom-value">{Math.round(scale * 100)}%</span>
-
-          <button
-            className="icon-button"
-            onClick={() => setScale((v) => Math.min(1.6, v + 0.1))}
-            title="Zoom in"
-            aria-label="Zoom in"
-            disabled={!url}
-          >
-            <Plus size={17} />
-          </button>
-
-          {book?.allow_download && url && (
-            <button
-              className="icon-button"
-              onClick={() => void downloadPdf()}
-              title="Download PDF"
-              aria-label="Download PDF"
-            >
-              <Download size={17} />
-            </button>
-          )}
+        <div className="reader-title">
+          {book?.title || "PDF reader"}
         </div>
+
+        {url && !pdfLoading && !error && (
+          <div className="reader-audio-toolbar">
+            {speechStatus === "idle" ? (
+              <button
+                type="button"
+                className="pdf-speak-button"
+                onClick={() => void startSpeaking()}
+                disabled={speechPreparing}
+              >
+                <Volume2 size={19} />
+                <span>{speechPreparing ? "Preparing…" : "Speak PDF"}</span>
+              </button>
+            ) : (
+              <div className="pdf-speech-controls">
+                <button
+                  type="button"
+                  className="pdf-speech-control"
+                  onClick={pauseOrResume}
+                  aria-label={speechStatus === "paused" ? "Resume" : "Pause"}
+                >
+                  {speechStatus === "paused" ? <Play size={18} /> : <Pause size={18} />}
+                  <span>{speechStatus === "paused" ? "Resume" : "Pause"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="pdf-speech-control"
+                  onClick={restartSpeaking}
+                  aria-label="Restart audio"
+                >
+                  <RotateCcw size={18} />
+                  <span>Restart</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="pdf-speech-control pdf-speech-exit"
+                  onClick={stopSpeaking}
+                  aria-label="Exit audio"
+                >
+                  <X size={18} />
+                  <span>Exit</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
       {loading ? (
@@ -451,39 +538,20 @@ export default function Reader() {
         </div>
       ) : (
         <>
-          {numPages > 0 && (
-            <div className="pdf-navigation">
-              <button
-                className="icon-button"
-                onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-                disabled={pageNumber <= 1}
-                aria-label="Previous page"
-                title="Previous page"
-              >
-                <ChevronLeft size={19} />
-              </button>
-
-              <span>Page {pageNumber} of {numPages}</span>
-
-              <button
-                className="icon-button"
-                onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
-                disabled={pageNumber >= numPages}
-                aria-label="Next page"
-                title="Next page"
-              >
-                <ChevronRight size={19} />
-              </button>
-            </div>
-          )}
-
           {error && (
             <div className="alert error" role="alert">
               {error}
             </div>
           )}
 
-          <div className="pdf-stage" ref={stageRef}>
+          <div
+            className="pdf-stage"
+            ref={stageRef}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
+          >
             {pdfLoading && (
               <div className="pdf-loading">
                 <div className="spinner" />
@@ -492,78 +560,37 @@ export default function Reader() {
             )}
 
             {url && (
-              <div className="pdf-document">
-                <Document
-                  file={url}
-                  onLoadSuccess={onDocumentLoadSuccess}
-                  onLoadError={onDocumentLoadError}
-                  loading=""
-                  error=""
-                  noData="No PDF was provided."
-                >
-                  {numPages > 0 && stageWidth > 0 && (
-                    <Page
-                      key={`${pageNumber}-${Math.round(pageWidth)}`}
-                      pageNumber={pageNumber}
-                      width={pageWidth}
-                      renderTextLayer
-                      renderAnnotationLayer
-                      loading={<p>Rendering page…</p>}
-                    />
-                  )}
-                </Document>
-              </div>
-            )}
+              <Document
+                file={url}
+                onLoadSuccess={onDocumentLoadSuccess}
+                onLoadError={onDocumentLoadError}
+                loading=""
+                error=""
+                noData="No PDF was provided."
+                className="pdf-document"
+              >
+                {numPages > 0 && stageWidth > 0 &&
+                  Array.from({ length: numPages }, (_, index) => {
+                    const page = index + 1;
 
-            {url && !pdfLoading && !error && (
-              <div className="pdf-speech-widget">
-                {speechStatus === "idle" ? (
-                  <button
-                    type="button"
-                    className="pdf-speak-button"
-                    onClick={() => void startSpeaking()}
-                    disabled={speechPreparing}
-                  >
-                    <Volume2 size={18} />
-                    <span>{speechPreparing ? "Preparing audio…" : "Speak PDF"}</span>
-                  </button>
-                ) : (
-                  <div className="pdf-speech-controls" aria-label="PDF audio controls">
-                    <button
-                      type="button"
-                      className="pdf-speech-control"
-                      onClick={pauseOrResume}
-                      title={speechStatus === "paused" ? "Resume reading" : "Pause reading"}
-                      aria-label={speechStatus === "paused" ? "Resume reading" : "Pause reading"}
-                    >
-                      {speechStatus === "paused" ? <Play size={18} /> : <Pause size={18} />}
-                      <span>{speechStatus === "paused" ? "Resume" : "Pause"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="pdf-speech-control"
-                      onClick={restartSpeaking}
-                      title="Restart reading"
-                      aria-label="Restart reading"
-                    >
-                      <RotateCcw size={18} />
-                      <span>Restart</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="pdf-speech-control pdf-speech-exit"
-                      onClick={stopSpeaking}
-                      title="Exit audio reading"
-                      aria-label="Exit audio reading"
-                    >
-                      <X size={18} />
-                      <span>Exit</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                    return (
+                      <div
+                        className="pdf-page-shell"
+                        data-page-number={page}
+                        key={`${page}-${Math.round(pageWidth)}`}
+                      >
+                        <Page
+                          pageNumber={page}
+                          width={pageWidth}
+                          renderTextLayer
+                          renderAnnotationLayer
+                          loading={<div className="pdf-page-loading">Loading page…</div>}
+                        />
+                        <span className="pdf-page-number">{page}</span>
+                      </div>
+                    );
+                  })}
+              </Document>
             )}
 
             {speechError && (
@@ -572,6 +599,12 @@ export default function Reader() {
               </div>
             )}
           </div>
+
+          {numPages > 0 && (
+            <div className="reader-page-progress" aria-live="polite">
+              {pageNumber} / {numPages}
+            </div>
+          )}
         </>
       )}
     </div>
