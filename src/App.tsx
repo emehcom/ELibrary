@@ -10,6 +10,7 @@ import Signup from "./pages/Signup";
 import Books from "./pages/Books";
 import Upload from "./pages/Upload";
 import Dashboard from "./pages/Dashboard";
+import Account from "./pages/Account";
 import BookDetail from "./pages/BookDetail";
 import Reader from "./pages/Reader";
 import ResetPassword from "./pages/ResetPassword";
@@ -65,6 +66,7 @@ export default function App() {
             <Route path="/books/:id" element={<BookDetail />} />
             <Route path="/upload" element={<Upload />} />
             <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/account" element={<Account />} />
             <Route path="/read/:id" element={<Reader />} />
 
             <Route element={<AdminRoute />}>

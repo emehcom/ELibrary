@@ -160,11 +160,14 @@ drop policy if exists "profiles_read_self_or_admin" on public.profiles;
 create policy "profiles_read_self_or_admin" on public.profiles for select to authenticated
 using (id = (select auth.uid()) or public.is_admin());
 drop policy if exists "profiles_update_own_name" on public.profiles;
+create policy "profiles_update_own_name" on public.profiles for update to authenticated
+using (id = (select auth.uid()) and public.is_active_user())
+with check (id = (select auth.uid()) and public.is_active_user() and status = 'active');
 drop policy if exists "admins_update_account_status" on public.profiles;
 create policy "admins_update_account_status" on public.profiles for update to authenticated
 using (public.is_admin() and id <> (select auth.uid())) with check (public.is_admin() and id <> (select auth.uid()));
 revoke update on public.profiles from authenticated;
-grant update (status) on public.profiles to authenticated;
+grant update (display_name, status) on public.profiles to authenticated;
 
 -- Role records are readable only by their owner and admins. Nobody can change roles from the client.
 drop policy if exists "roles_read_self_or_admin" on public.user_roles;
@@ -191,6 +194,16 @@ using (public.is_active_user() and (uploader_id = (select auth.uid()) or public.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('book-pdfs','book-pdfs',false,52428800,array['application/pdf'])
 on conflict (id) do update set public = false, file_size_limit = 52428800, allowed_mime_types = array['application/pdf'];
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('book-covers','book-covers',true,5242880,array['image/jpeg'])
+on conflict (id) do update set public = true, file_size_limit = 5242880, allowed_mime_types = array['image/jpeg'];
+drop policy if exists "book_covers_public_read" on storage.objects;
+drop policy if exists "book_covers_upload_own_folder" on storage.objects;
+create policy "book_covers_upload_own_folder" on storage.objects for insert to authenticated
+with check (bucket_id = 'book-covers' and public.is_active_user() and (storage.foldername(name))[1] = (select auth.uid())::text);
+drop policy if exists "book_covers_delete_own_folder" on storage.objects;
+create policy "book_covers_delete_own_folder" on storage.objects for delete to authenticated
+using (bucket_id = 'book-covers' and (storage.foldername(name))[1] = (select auth.uid())::text);
 drop policy if exists "pdf_upload_own_folder" on storage.objects;
 create policy "pdf_upload_own_folder" on storage.objects for insert to authenticated
 with check (bucket_id = 'book-pdfs' and public.is_active_user() and (storage.foldername(name))[1] = (select auth.uid())::text);

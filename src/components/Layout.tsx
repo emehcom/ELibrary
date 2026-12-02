@@ -2,7 +2,6 @@
 import {
   BookOpen,
   LayoutDashboard,
-  LogOut,
   Search,
   UploadCloud,
 } from "lucide-react";
@@ -10,24 +9,16 @@ import {
   Link,
   NavLink,
   Outlet,
-  useNavigate,
   useLocation,
 } from "react-router-dom";
-import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
 import FavourChat from "./FavourChat";
 
 export default function Layout() {
   const { user, role } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
 
   const isReader = location.pathname.startsWith("/read/");
-
-  async function signOut() {
-    await supabase.auth.signOut();
-    navigate("/login");
-  }
 
   return (
     <div className={`app-shell ${isReader ? "reader-app-shell" : ""}`}>
@@ -52,17 +43,14 @@ export default function Layout() {
           </nav>
 
           <div className="account-area">
-            <span className="avatar">
-              {(user?.email?.[0] ?? "R").toUpperCase()}
-            </span>
-            <button
-              className="icon-button"
-              onClick={signOut}
-              title="Sign out"
-              aria-label="Sign out"
+            <Link
+              to="/account"
+              className="avatar account-avatar"
+              title="Account settings"
+              aria-label="Open account settings"
             >
-              <LogOut size={17} />
-            </button>
+              {(user?.email?.[0] ?? "R").toUpperCase()}
+            </Link>
           </div>
         </header>
       )}

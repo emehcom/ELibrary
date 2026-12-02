@@ -7,7 +7,7 @@ Elibrary is a web-first PDF library. Registered users can browse and search publ
 - React, Vite, and TypeScript for the frontend
 - Supabase Auth for email/password authentication and password recovery
 - Supabase Postgres for profiles, roles, books, and activity records
-- Private Supabase Storage bucket for PDFs
+- Private Supabase Storage bucket for PDFs and a public bucket for book thumbnails
 - Supabase Edge Functions for permission-checked PDF URLs and self-service account deletion
 
 The authentication screens are Elibrary-branded. Supabase operates behind the scenes. The frontend must contain only the project's public/anon key, never the service-role key.
@@ -45,6 +45,7 @@ The authentication screens are Elibrary-branded. Supabase operates behind the sc
 
 1. Create a Supabase project and save the database password securely.
 2. Open the Supabase SQL Editor and run `supabase/schema.sql` if you are setting up a new project. Do not rerun it on an existing production database without reviewing the SQL first.
+   The account settings page lets users save an account name, which is prefilled as the author on their uploads, and choose a persistent dark appearance for the app. Uploads accept an optional thumbnail; without one, the first PDF page is rendered as the cover. For an existing project, review and apply the profile update policy/grant and `book-covers` bucket policies in the schema.
 3. In **Authentication → URL Configuration**, configure the local Site URL as `http://localhost:5173`. Add your production URL after deployment.
 4. Configure email confirmation and password-reset redirect URLs. Use a reliable email provider before public launch; default testing email limits may be restrictive.
 5. Enable appropriate password protections and multifactor authentication (MFA). Admin MFA must be configured and tested in Supabase before public launch.
@@ -57,7 +58,7 @@ The authentication screens are Elibrary-branded. Supabase operates behind the sc
    supabase functions deploy delete-account
    ```
 
-   Edge Functions should use server-side environment values. Never expose `SUPABASE_SERVICE_ROLE_KEY` in frontend code.
+   Redeploy `delete-account` when upgrading so account removal also cleans up thumbnail images. Edge Functions should use server-side environment values. Never expose `SUPABASE_SERVICE_ROLE_KEY` in frontend code.
 
 7. Create your intended admin account through the normal Elibrary sign-up page and confirm the email. In Supabase Dashboard → Authentication → Users, copy that user's UUID. In the SQL Editor, run the following after replacing the placeholder:
 
@@ -77,6 +78,7 @@ The authentication screens are Elibrary-branded. Supabase operates behind the sc
 - Public sign-up creates only the `user` role. Admin roles are assigned through trusted SQL or provisioning.
 - Row Level Security (RLS) protects database records. PDF objects are stored in a private bucket without a general authenticated read policy. The `get-book-url` Edge Function verifies the caller's session, active account, published book, and requested read/download permission before issuing a 30-minute signed URL and logging the event.
 - Signed URLs are bearer links. Anyone who obtains one may use it until it expires. Deactivation blocks future app requests but cannot instantly revoke an already-issued signed URL.
+- Book thumbnail images are stored in a public bucket; uploaded PDF files remain private and are served only through permission-checked signed URLs.
 - The `delete-account` function removes a user's uploaded PDFs and then deletes their Auth account. Their uploaded books and related activity are removed as part of that workflow. Test carefully with disposable accounts before launch.
 - Uploads have a 50 MB client/bucket limit and a PDF MIME-type restriction. Client-side file checks are not malware scanning or deep file validation. Production should add server-side file validation, abuse controls, moderation/report handling, copyright takedown procedures, backups, and monitoring.
 - A read event means the reader URL was requested, not that a person read every page. A download event means Elibrary issued a download URL, not that the file was successfully saved.
