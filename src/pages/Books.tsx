@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Search, SlidersHorizontal, BookOpen } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import type { Book } from "../types";
 import BookCard from "../components/BookCard";
+import { usePageRefresh } from "../components/PageRefreshContext";
 
 export default function Books() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -11,17 +12,24 @@ export default function Books() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    let active = true;
-    supabase.from("books").select("*").eq("status", "published").order("created_at", { ascending: false })
-      .then(({ data, error: fetchError }) => {
-        if (!active) return;
-        if (fetchError) setError(fetchError.message);
-        setBooks((data ?? []) as Book[]);
-        setLoading(false);
-      });
-    return () => { active = false; };
+  const loadBooks = useCallback(async () => {
+    const { data, error: fetchError } = await supabase
+      .from("books")
+      .select("*")
+      .eq("status", "published")
+      .order("created_at", { ascending: false });
+
+    if (fetchError) setError(fetchError.message);
+    else setError("");
+    setBooks((data ?? []) as Book[]);
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    void loadBooks();
+  }, [loadBooks]);
+
+  usePageRefresh(loadBooks);
 
   const categories = useMemo(() => ["All categories", ...Array.from(new Set(books.map(b => b.category).filter((v): v is string => Boolean(v))))], [books]);
   const filtered = useMemo(() => books.filter(book => {

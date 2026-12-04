@@ -1,27 +1,35 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, BookOpen, Clock3, FileText, Plus, UploadCloud } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { supabase } from "../lib/supabase";
 import type { Book } from "../types";
 import BookCard from "../components/BookCard";
+import { usePageRefresh } from "../components/PageRefreshContext";
 
 export default function Dashboard() {
   const { user } = useAuth();
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    let active = true;
+
+  const loadBooks = useCallback(async () => {
     if (!user) return;
-    supabase.from("books").select("*").eq("uploader_id", user.id).neq("status", "removed").order("created_at", { ascending: false })
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) console.error(error.message);
-        setBooks((data ?? []) as Book[]);
-        setLoading(false);
-      });
-    return () => { active = false; };
+    const { data, error } = await supabase
+      .from("books")
+      .select("*")
+      .eq("uploader_id", user.id)
+      .neq("status", "removed")
+      .order("created_at", { ascending: false });
+    if (error) console.error(error.message);
+    setBooks((data ?? []) as Book[]);
+    setLoading(false);
   }, [user]);
+
+  useEffect(() => {
+    void loadBooks();
+  }, [loadBooks]);
+
+  usePageRefresh(loadBooks);
 
   return (
     <div className="content-page">

@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, Download, FileText, Trash2, UserRound } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
 import type { Book } from "../types";
+import { usePageRefresh } from "../components/PageRefreshContext";
 
 export default function BookDetail() {
   const { id } = useParams();
@@ -15,18 +16,25 @@ export default function BookDetail() {
   const [actionError, setActionError] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
+  const loadBook = useCallback(async () => {
     if (!id) return;
-    supabase.from("books").select("*").eq("id", id).eq("status", "published").maybeSingle()
-      .then(({ data, error: fetchError }) => {
-        if (!active) return;
-        if (fetchError) setError(fetchError.message);
-        setBook(data as Book | null);
-        setBusy(false);
-      });
-    return () => { active = false; };
+    const { data, error: fetchError } = await supabase
+      .from("books")
+      .select("*")
+      .eq("id", id)
+      .eq("status", "published")
+      .maybeSingle();
+    if (fetchError) setError(fetchError.message);
+    else setError("");
+    setBook(data as Book | null);
+    setBusy(false);
   }, [id]);
+
+  useEffect(() => {
+    void loadBook();
+  }, [loadBook]);
+
+  usePageRefresh(loadBook);
 
   async function downloadBook() {
     if (!book) return;

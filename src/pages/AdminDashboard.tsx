@@ -12,6 +12,7 @@ import {
 import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
+import { usePageRefresh } from "../components/PageRefreshContext";
 
 type ProfileRow = {
   id: string;
@@ -123,6 +124,8 @@ export default function AdminDashboard() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  usePageRefresh(load);
 
   async function setStatus(target: ProfileRow) {
     const next = target.status === "active" ? "deactivated" : "active";
