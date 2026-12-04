@@ -3,6 +3,7 @@ import { LogOut, Moon, Save, Sun, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { supabase } from "../lib/supabase";
+import { updateAndroidStatusBar } from "../lib/androidSystemBars";
 
 export default function Account() {
   const { user, displayName, refreshAccount } = useAuth();
@@ -21,6 +22,7 @@ export default function Account() {
     const theme = darkMode ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem("elibrary-theme", theme);
+    updateAndroidStatusBar(darkMode);
   }, [darkMode]);
 
   useEffect(() => {
