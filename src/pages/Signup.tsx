@@ -3,8 +3,7 @@ import { useState, type FormEvent } from "react";
 import { BookOpen } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
-
-const EMAIL_REDIRECT_URL = "https://myelibrary.org/";
+import { getAuthRedirect } from "../lib/authRedirect";
 
 export default function Signup() {
   const [name, setName] = useState("");
@@ -13,7 +12,29 @@ export default function Signup() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
   const navigate = useNavigate();
+
+  async function resendConfirmation() {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) return;
+    setResending(true);
+    setError("");
+    setNotice("");
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: "signup",
+        email: normalizedEmail,
+        options: { emailRedirectTo: getAuthRedirect("signup") },
+      });
+      if (resendError) setError(resendError.message);
+      else setNotice("A new verification email has been requested. Check your inbox and spam folder.");
+    } catch {
+      setError("Unable to request another verification email right now.");
+    } finally {
+      setResending(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,7 +61,7 @@ export default function Signup() {
   password,
   options: {
     data: { display_name: name.trim() },
-    emailRedirectTo: EMAIL_REDIRECT_URL,
+    emailRedirectTo: getAuthRedirect("signup"),
   },
 });
 
@@ -128,6 +149,16 @@ setNotice(
 
             {error && <div className="alert error">{error}</div>}
             {notice && <div className="alert success">{notice}</div>}
+            {notice && (
+              <button
+                type="button"
+                className="link-button"
+                disabled={resending}
+                onClick={() => void resendConfirmation()}
+              >
+                {resending ? "Sending…" : "Resend verification email"}
+              </button>
+            )}
 
             <button className="button button-primary button-full" disabled={busy}>
               {busy ? "Creating account…" : "Create account"} <span>↗</span>

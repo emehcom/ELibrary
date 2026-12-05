@@ -12,7 +12,10 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const destination = (location.state as { from?: string } | null)?.from || "/books";
+  const [notice] = useState(
+    (location.state as { notice?: string } | null)?.notice ?? "",
+  );
+  const destination = (location.state as { from?: string } | null)?.from || "/dashboard";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -45,6 +48,7 @@ export default function Login() {
             <label>Email address<input type="email" autoComplete="email" required placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} /></label>
             <label>Password<span className="password-wrap"><input type={showPassword ? "text" : "password"} autoComplete="current-password" required placeholder="Enter your password" value={password} onChange={e => setPassword(e.target.value)} /><button type="button" className="password-toggle" onClick={() => setShowPassword(v => !v)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span></label>
             {error && <div className="alert error">{error}</div>}
+            {notice && <div className="alert success">{notice}</div>}
             <button className="button button-primary button-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <span>↗</span></button>
           </form>
           <p className="auth-switch"><Link to="/reset-password">Forgot password?</Link></p>

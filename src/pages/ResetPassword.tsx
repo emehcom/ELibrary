@@ -1,8 +1,10 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { BookOpen } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import { getAuthRedirect } from "../lib/authRedirect";
+import { useAuth } from "../auth/AuthProvider";
 
 export default function ResetPassword() {
   const [email, setEmail] = useState("");
@@ -11,20 +13,49 @@ export default function ResetPassword() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { recoveryEventPending } = useAuth();
 
   useEffect(() => {
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setMode("update");
-        setError("");
-        setNotice("Choose a new password for your Elibrary account.");
-      }
-    });
+    if (searchParams.get("status") === "invalid") {
+      sessionStorage.removeItem("elibrary-recovery-user-id");
+      setMode("request");
+      setError("This password-reset link is invalid, expired, or has already been used.");
+      return;
+    }
 
-    return () => subscription.unsubscribe();
-  }, []);
+    if (
+      searchParams.get("mode") !== "recovery" ||
+      !recoveryEventPending
+    ) return;
+
+    void (async () => {
+      const expectedUserId = sessionStorage.getItem("elibrary-recovery-user-id");
+      const { data: sessionData } = await supabase.auth.getSession();
+      const { data: userData, error: userError } =
+        await supabase.auth.getUser();
+
+      if (
+        userError ||
+        !sessionData.session ||
+        !userData.user ||
+        !expectedUserId ||
+        userData.user.id !== expectedUserId
+      ) {
+        sessionStorage.removeItem("elibrary-recovery-user-id");
+        await supabase.auth.signOut({ scope: "local" });
+        setMode("request");
+        setError("This password-reset link is invalid or its session has expired.");
+        return;
+      }
+
+      setMode("update");
+      setError("");
+      setNotice("Choose a new password for your Elibrary account.");
+    })();
+  }, [searchParams, recoveryEventPending]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -34,7 +65,7 @@ export default function ResetPassword() {
 
     try {
       if (mode === "request") {
-        const redirectTo = "https://myelibrary.org/#/reset-password";
+        const redirectTo = getAuthRedirect("recovery");
 
         const { error: resetError } =
           await supabase.auth.resetPasswordForEmail(email.trim(), {
@@ -66,6 +97,11 @@ export default function ResetPassword() {
         return;
       }
 
+      if (password !== confirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+
       const { error: updateError } = await supabase.auth.updateUser({
         password,
       });
@@ -74,9 +110,13 @@ export default function ResetPassword() {
         setError(updateError.message);
       } else {
         setPassword("");
-        setNotice(
-          "Your password has been updated. Return to sign in with your new password."
-        );
+        setConfirmPassword("");
+        sessionStorage.removeItem("elibrary-recovery-user-id");
+        await supabase.auth.signOut({ scope: "local" });
+        navigate("/login", {
+          replace: true,
+          state: { notice: "Your password has been updated. Sign in with your new password." },
+        });
       }
     } catch {
       setError("Something went wrong. Please try again.");
@@ -123,18 +163,32 @@ export default function ResetPassword() {
                 />
               </label>
             ) : (
-              <label>
-                New password
-                <input
-                  required
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 12 characters"
-                />
-              </label>
+              <>
+                <label>
+                  New password
+                  <input
+                    required
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={12}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 12 characters"
+                  />
+                </label>
+                <label>
+                  Confirm new password
+                  <input
+                    required
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={12}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Enter the password again"
+                  />
+                </label>
+              </>
             )}
 
             {error && <div className="alert error">{error}</div>}

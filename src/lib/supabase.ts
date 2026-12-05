@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { Capacitor } from "@capacitor/core";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as
   | string
@@ -17,7 +18,10 @@ export const supabase = createClient(
   supabaseAnonKey || "placeholder-anon-key",
   {
     auth: {
-      flowType: "pkce",
+      // Web uses PKCE for stronger callback security. Android uses implicit
+      // token delivery because an external email browser cannot share a PKCE
+      // verifier stored inside the WebView.
+      flowType: Capacitor.isNativePlatform() ? "implicit" : "pkce",
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,

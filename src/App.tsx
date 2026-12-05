@@ -14,6 +14,8 @@ import Account from "./pages/Account";
 import BookDetail from "./pages/BookDetail";
 import Reader from "./pages/Reader";
 import ResetPassword from "./pages/ResetPassword";
+import AuthCallback from "./pages/AuthCallback";
+import VerifyEmail from "./pages/VerifyEmail";
 import { isSupabaseConfigured } from "./lib/supabase";
 
 function LandingRedirect() {
@@ -59,6 +61,8 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
 
         <Route element={<ProtectedRoute />}>
           <Route element={<Layout />}>
