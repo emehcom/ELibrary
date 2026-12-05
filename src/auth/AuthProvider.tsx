@@ -20,7 +20,8 @@ type AuthContextValue = {
   accountStatus: "active" | "deactivated" | null;
   displayName: string | null;
   recoverySession: Session | null;
-  recoveryEventPending: boolean;
+  recoveryAuthorized: boolean;
+  recoveryLoading: boolean;
   loading: boolean;
   refreshAccount: () => Promise<void>;
 };
@@ -32,7 +33,8 @@ const AuthContext = createContext<AuthContextValue>({
   accountStatus: null,
   displayName: null,
   recoverySession: null,
-  recoveryEventPending: false,
+  recoveryAuthorized: false,
+  recoveryLoading: true,
   loading: true,
   refreshAccount: async () => {},
 });
@@ -52,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef<Session | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const authRevisionRef = useRef(0);
+  const recoveryRevisionRef = useRef(0);
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<"user" | "admin" | null>(null);
   const [accountStatus, setAccountStatus] = useState<
@@ -59,7 +62,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   >(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [recoverySession, setRecoverySession] = useState<Session | null>(null);
-  const [recoveryEventPending, setRecoveryEventPending] = useState(false);
+  const [recoveryAuthorized, setRecoveryAuthorized] = useState(false);
+  const [recoveryLoading, setRecoveryLoading] = useState(true);
   const [loading, setLoading] = useState(true);
 
   const loadAccount = useCallback(
@@ -121,6 +125,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let disposed = false;
     let appListener: { remove: () => Promise<void> } | undefined;
 
+    async function validateRecoverySession(
+      eventSession: Session | null,
+      revision: number,
+    ) {
+      if (!eventSession) {
+        if (revision === recoveryRevisionRef.current) {
+          setRecoverySession(null);
+          setRecoveryAuthorized(false);
+          setRecoveryLoading(false);
+        }
+        return;
+      }
+
+      try {
+        const [
+          { data: sessionData, error: sessionError },
+          { data: userData, error: userError },
+        ] = await Promise.all([
+          recoverySupabase.auth.getSession(),
+          recoverySupabase.auth.getUser(),
+        ]);
+        if (revision !== recoveryRevisionRef.current) return;
+
+        const restoredSession = sessionData.session;
+        const valid =
+          !sessionError &&
+          !userError &&
+          restoredSession !== null &&
+          userData.user !== null &&
+          restoredSession.user.id === eventSession.user.id &&
+          userData.user.id === restoredSession.user.id;
+
+        if (!valid) {
+          setRecoverySession(null);
+          setRecoveryAuthorized(false);
+          setRecoveryLoading(false);
+          if (restoredSession) {
+            const { error } = await recoverySupabase.auth.signOut({
+              scope: "local",
+            });
+            if (error) {
+              console.error("Could not clear an invalid recovery session:", error.message);
+            }
+          }
+          return;
+        }
+
+        setRecoverySession(restoredSession);
+        setRecoveryAuthorized(true);
+        setRecoveryLoading(false);
+      } catch (error) {
+        if (revision !== recoveryRevisionRef.current) return;
+        console.error("Could not validate the recovery session:", error);
+        setRecoverySession(null);
+        setRecoveryAuthorized(false);
+        setRecoveryLoading(false);
+      }
+    }
+
     const { data: authListener } = supabase.auth.onAuthStateChange(
       (_event, nextSession) => {
         const revision = ++authRevisionRef.current;
@@ -142,13 +205,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
     const { data: recoveryListener } =
       recoverySupabase.auth.onAuthStateChange((event, nextSession) => {
-        setRecoverySession(nextSession);
-        if (event === "PASSWORD_RECOVERY") {
-          setRecoveryEventPending(true);
-        } else if (event === "SIGNED_OUT") {
-          setRecoveryEventPending(false);
+        const revision = ++recoveryRevisionRef.current;
+        setRecoverySession(null);
+        setRecoveryAuthorized(false);
+        setRecoveryLoading(true);
+
+        if (event === "SIGNED_OUT" || !nextSession) {
+          setRecoveryLoading(false);
+          return;
         }
+
+        queueMicrotask(() => {
+          void validateRecoverySession(nextSession, revision);
+        });
       });
+
+    const initialRecoveryRevision = ++recoveryRevisionRef.current;
+    void recoverySupabase.auth.getSession().then(
+      ({ data, error }) => {
+        if (initialRecoveryRevision !== recoveryRevisionRef.current) return;
+        if (error) {
+          console.error("Could not restore the recovery session:", error.message);
+          setRecoverySession(null);
+          setRecoveryAuthorized(false);
+          setRecoveryLoading(false);
+          return;
+        }
+        void validateRecoverySession(data.session, initialRecoveryRevision);
+      },
+      (error: unknown) => {
+        if (initialRecoveryRevision !== recoveryRevisionRef.current) return;
+        console.error("Could not restore the recovery session:", error);
+        setRecoverySession(null);
+        setRecoveryAuthorized(false);
+        setRecoveryLoading(false);
+      },
+    );
 
     function handleAppUrl(url: string) {
       try {
@@ -198,6 +290,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed = true;
+      recoveryRevisionRef.current += 1;
       authListener.subscription.unsubscribe();
       recoveryListener.subscription.unsubscribe();
       if (appListener) void appListener.remove();
@@ -213,7 +306,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accountStatus,
         displayName,
         recoverySession,
-        recoveryEventPending,
+        recoveryAuthorized,
+        recoveryLoading,
         loading,
         refreshAccount,
       }}

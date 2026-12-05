@@ -60,18 +60,28 @@ async function validateCallback(): Promise<CallbackResult> {
 
   if (values.flow === "recovery") {
     return withRecoverySession(async () => {
-      const { error } = await recoverySupabase.auth.signOut({ scope: "local" });
-      if (error) {
-        return invalidResult(
-          values.flow,
-          "Could not safely prepare the recovery flow. Please request a fresh link.",
-        );
+      let result: CallbackResult;
+      try {
+        result = await validateCallbackValues(values, recoverySupabase);
+      } catch (error) {
+        await clearRecoverySession();
+        throw error;
       }
-      return validateCallbackValues(values, recoverySupabase);
+      if (result.destination !== "/reset-password?mode=recovery") {
+        await clearRecoverySession();
+      }
+      return result;
     });
   }
 
   return validateCallbackValues(values, supabase);
+}
+
+async function clearRecoverySession() {
+  const { error } = await recoverySupabase.auth.signOut({ scope: "local" });
+  if (error) {
+    console.error("Could not clear the recovery session:", error.message);
+  }
 }
 
 async function validateCallbackValues(
@@ -142,7 +152,9 @@ async function validateCallbackValues(
     !userData.user ||
     userData.user.id !== session.user.id
   ) {
-    await client.auth.signOut({ scope: "local" });
+    if (values.flow === "signup") {
+      await client.auth.signOut({ scope: "local" });
+    }
     return invalidResult(
       values.flow,
       "The authenticated account could not be securely verified.",

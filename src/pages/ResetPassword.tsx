@@ -19,7 +19,7 @@ export default function ResetPassword() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { recoveryEventPending, recoverySession } = useAuth();
+  const { recoveryAuthorized, recoveryLoading, recoverySession } = useAuth();
 
   useEffect(() => {
     if (searchParams.get("status") === "invalid") {
@@ -29,7 +29,8 @@ export default function ResetPassword() {
     }
 
     if (searchParams.get("mode") !== "recovery") return;
-    if (!recoveryEventPending) {
+    if (recoveryLoading) return;
+    if (!recoveryAuthorized || !recoverySession?.user) {
       setMode("request");
       setError("Open a valid password-reset link to continue, or request a fresh one.");
       return;
@@ -37,35 +38,37 @@ export default function ResetPassword() {
 
     let active = true;
     async function validateRecoverySession() {
-      const { data: sessionData, error: sessionError } =
-        await recoverySupabase.auth.getSession();
-      const { data: userData, error: userError } =
-        await recoverySupabase.auth.getUser();
-      const verifiedSession = sessionData.session;
-      const verifiedUser = userData.user;
+      await withRecoverySession(async () => {
+        const { data: sessionData, error: sessionError } =
+          await recoverySupabase.auth.getSession();
+        const { data: userData, error: userError } =
+          await recoverySupabase.auth.getUser();
+        const verifiedSession = sessionData.session;
+        const verifiedUser = userData.user;
 
-      if (
-        sessionError ||
-        userError ||
-        !recoveryEventPending ||
-        !recoverySession?.user ||
-        !verifiedSession ||
-        !verifiedUser ||
-        recoverySession.user.id !== verifiedSession.user.id ||
-        verifiedUser.id !== verifiedSession.user.id
-      ) {
-        if (active) {
-          setMode("request");
-          setError("This password-reset session is invalid or has expired. Request a fresh link.");
+        if (
+          sessionError ||
+          userError ||
+          !recoveryAuthorized ||
+          !recoverySession?.user ||
+          !verifiedSession ||
+          !verifiedUser ||
+          recoverySession.user.id !== verifiedSession.user.id ||
+          verifiedUser.id !== verifiedSession.user.id
+        ) {
+          if (active) {
+            setMode("request");
+            setError("This password-reset session is invalid or has expired. Request a fresh link.");
+          }
+          return;
         }
-        return;
-      }
 
-      if (active) {
-        setMode("update");
-        setError("");
-        setNotice("Choose a new password for your Elibrary account.");
-      }
+        if (active) {
+          setMode("update");
+          setError("");
+          setNotice("Choose a new password for your Elibrary account.");
+        }
+      });
     }
 
     void validateRecoverySession().catch((validationError: unknown) => {
@@ -79,7 +82,7 @@ export default function ResetPassword() {
     return () => {
       active = false;
     };
-  }, [recoveryEventPending, recoverySession, searchParams]);
+  }, [recoveryAuthorized, recoveryLoading, recoverySession, searchParams]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,7 +114,7 @@ export default function ResetPassword() {
         return;
       }
 
-      if (!recoveryEventPending || !recoverySession?.user) {
+      if (!recoveryAuthorized || !recoverySession?.user) {
         setError(
           "A valid password-reset session is required. Request a new reset link."
         );
@@ -141,9 +144,11 @@ export default function ResetPassword() {
           sessionData.session.user.id !== recoverySession.user.id ||
           userData.user.id !== recoverySession.user.id
         ) {
+          const { error: signOutError } =
+            await recoverySupabase.auth.signOut({ scope: "local" });
           return {
             error: "Your password-reset session is invalid or expired. Request a fresh link.",
-            signOutError: null,
+            signOutError,
           };
         }
 
@@ -152,7 +157,7 @@ export default function ResetPassword() {
         if (updateError) {
           return { error: updateError.message, signOutError: null };
         }
-        if (updatedUser.user.id !== recoverySession.user.id) {
+        if (!updatedUser.user || updatedUser.user.id !== recoverySession.user.id) {
           return {
             error: "The password update returned an unexpected account. Please contact support.",
             signOutError: null,
@@ -166,18 +171,21 @@ export default function ResetPassword() {
 
       if (updateResult.error) {
         setError(updateResult.error);
-      } else if (updateResult.signOutError) {
-        setError("Your password changed, but the recovery session could not be ended. Close this page and sign in again.");
       } else {
         setPassword("");
         setConfirmPassword("");
         navigate("/login", {
           replace: true,
-          state: { notice: "Your password has been updated. Sign in with your new password." },
+          state: {
+            notice: updateResult.signOutError
+              ? "Your password has been updated. The recovery session could not be cleared automatically; close this page, then sign in with your new password."
+              : "Your password has been updated. Sign in with your new password.",
+          },
         });
       }
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (submitError) {
+      console.error("Could not complete password recovery:", submitError);
+      setError("Could not complete password recovery. Please try again.");
     } finally {
       setBusy(false);
     }
