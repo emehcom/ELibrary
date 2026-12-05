@@ -46,10 +46,29 @@ The authentication screens are Elibrary-branded. Supabase operates behind the sc
 1. Create a Supabase project and save the database password securely.
 2. Open the Supabase SQL Editor and run `supabase/schema.sql` if you are setting up a new project. Do not rerun it on an existing production database without reviewing the SQL first.
    The account settings page lets users save an account name, which is prefilled as the author on their uploads, and choose a persistent dark appearance for the app. Uploads accept an optional thumbnail; without one, the first PDF page is rendered as the cover. For an existing project, review and apply the profile update policy/grant and `book-covers` bucket policies in the schema.
-3. In **Authentication → URL Configuration**, configure the local Site URL as `http://localhost:5173`. Add your production URL after deployment.
-4. Configure email confirmation and password-reset redirect URLs. Use a reliable email provider before public launch; default testing email limits may be restrictive.
-5. Enable appropriate password protections and multifactor authentication (MFA). Admin MFA must be configured and tested in Supabase before public launch.
-6. Deploy the Edge Functions from the project root using the Supabase CLI:
+3. In **Authentication → URL Configuration**, set the production Site URL to `https://myelibrary.org`. Add exact redirect URLs for the web callback (`https://myelibrary.org/#/auth/callback?flow=signup` and `https://myelibrary.org/#/auth/callback?flow=recovery`), the Android verified App Link (`https://myelibrary.org/auth/callback?flow=signup` and `https://myelibrary.org/auth/callback?flow=recovery`), and local development (`http://localhost:5173/**`). Keep the local development redirect entries out of production if they are not needed.
+4. Update the Confirm signup and Reset password email templates to send the one-time token hash directly to the requested redirect. For signup, use `<a href="{{ .RedirectTo }}&amp;token_hash={{ .TokenHash }}&amp;type=email">Confirm your email</a>`; for recovery, use `<a href="{{ .RedirectTo }}&amp;token_hash={{ .TokenHash }}&amp;type=recovery">Reset your password</a>`. The app always supplies a `flow` query parameter in `RedirectTo`. This direct token-hash verification is deliberate: forwarding a PKCE authorization code to a different browser/WebView context may fail because its verifier is not shared. Do not use the project service-role key in the template or frontend.
+5. Configure Android App Links for `myelibrary.org`: publish `/.well-known/assetlinks.json` with `org.myelibrary.app` and the SHA-256 fingerprint(s) of the Android signing certificate(s) used for installed builds. Use the Play App Signing fingerprint for Play Store installs and the local signing fingerprint for directly installed test builds. The manifest declares a verified HTTPS callback; custom URI schemes are not used for authentication because another installed app could claim the same scheme.
+   - For an APK built through `.github/workflows/android-build.yml`, run the workflow, download the `Elibrary-Android-APK` artifact, and read `signing-certificate.txt`.
+   - Copy the certificate's `SHA256:` value into `public/.well-known/assetlinks.json` using the exact JSON structure below. Do not copy a different certificate's fingerprint from the Java, Android Studio, or Play Console environments.
+
+   ```json
+   [
+     {
+       "relation": ["delegate_permission/common.handle_all_urls"],
+       "target": {
+         "package_name": "org.myelibrary.app",
+         "sha256_cert_fingerprints": [
+           "YOUR_APK_SHA256_FINGERPRINT"
+         ]
+       }
+     }
+   ]
+   ```
+
+   GitHub-hosted debug APKs should use a stable signing keystore for release testing. An ephemeral or changing debug certificate will invalidate existing `assetlinks.json` verification. Store the keystore and password as GitHub Actions secrets and configure Gradle signing for repeatable builds before public release.
+6. Enable appropriate password protections and multifactor authentication (MFA). Admin MFA must be configured and tested in Supabase before public launch.
+7. Deploy the Edge Functions from the project root using the Supabase CLI:
 
    ```bash
    supabase login
@@ -60,7 +79,7 @@ The authentication screens are Elibrary-branded. Supabase operates behind the sc
 
    Redeploy `delete-account` when upgrading so account removal also cleans up thumbnail images. Edge Functions should use server-side environment values. Never expose `SUPABASE_SERVICE_ROLE_KEY` in frontend code.
 
-7. Create your intended admin account through the normal Elibrary sign-up page and confirm the email. In Supabase Dashboard → Authentication → Users, copy that user's UUID. In the SQL Editor, run the following after replacing the placeholder:
+8. Create your intended admin account through the normal Elibrary sign-up page and confirm the email. In Supabase Dashboard → Authentication → Users, copy that user's UUID. In the SQL Editor, run the following after replacing the placeholder:
 
    ```sql
    insert into public.user_roles (user_id, role)

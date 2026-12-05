@@ -27,7 +27,13 @@ export default function Signup() {
         email: normalizedEmail,
         options: { emailRedirectTo: getAuthRedirect("signup") },
       });
-      if (resendError) setError(resendError.message);
+      if (resendError) {
+        setError(
+          resendError.status === 429
+            ? "Too many verification emails were requested. Please wait before trying again."
+            : resendError.message,
+        );
+      }
       else setNotice("A new verification email has been requested. Check your inbox and spam folder.");
     } catch {
       setError("Unable to request another verification email right now.");
@@ -57,27 +63,31 @@ export default function Signup() {
 
     try {
       const { data, error: authError } = await supabase.auth.signUp({
-  email: normalizedEmail,
-  password,
-  options: {
-    data: { display_name: name.trim() },
-    emailRedirectTo: getAuthRedirect("signup"),
-  },
-});
+        email: normalizedEmail,
+        password,
+        options: {
+          data: { display_name: name.trim() },
+          emailRedirectTo: getAuthRedirect("signup"),
+        },
+      });
 
-if (authError) {
-  setError(authError.message);
-  return;
-}
+      if (authError) {
+        setError(
+          authError.status === 429
+            ? "Too many account or verification requests. Please wait before trying again."
+            : authError.message,
+        );
+        return;
+      }
 
-if (data.session) {
-  navigate("/books", { replace: true });
-  return;
-}
+      if (data.session) {
+        navigate("/dashboard", { replace: true });
+        return;
+      }
 
-setNotice(
-  "Your account request was submitted. Check your email and spam folder, then click the confirmation link to activate your account."
-);
+      setNotice(
+        "Your account request was submitted. Check your email and spam folder, then click the confirmation link to activate your account."
+      );
     } catch {
       setError("Something went wrong while creating your account. Please try again.");
     } finally {

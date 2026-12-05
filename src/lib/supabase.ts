@@ -1,5 +1,4 @@
 import { createClient } from "@supabase/supabase-js";
-import { Capacitor } from "@capacitor/core";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as
   | string
@@ -18,14 +17,36 @@ export const supabase = createClient(
   supabaseAnonKey || "placeholder-anon-key",
   {
     auth: {
-      // Web uses PKCE for stronger callback security. Android uses implicit
-      // token delivery because an external email browser cannot share a PKCE
-      // verifier stored inside the WebView.
-      flowType: Capacitor.isNativePlatform() ? "implicit" : "pkce",
+      flowType: "pkce",
       persistSession: true,
       autoRefreshToken: true,
-      // AuthCallback validates and exchanges callback tokens explicitly.
       detectSessionInUrl: false,
     },
   }
 );
+
+export const recoverySupabase = createClient(
+  supabaseUrl || "https://placeholder.supabase.co",
+  supabaseAnonKey || "placeholder-anon-key",
+  {
+    auth: {
+      flowType: "pkce",
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storageKey: "elibrary-recovery-auth",
+      ...(typeof window === "undefined" ? {} : { storage: window.sessionStorage }),
+    },
+  },
+);
+
+let recoveryOperationQueue: Promise<void> = Promise.resolve();
+
+export function withRecoverySession<T>(operation: () => Promise<T>): Promise<T> {
+  const result = recoveryOperationQueue.then(operation, operation);
+  recoveryOperationQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}

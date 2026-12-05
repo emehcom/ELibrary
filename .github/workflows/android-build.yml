@@ -53,9 +53,24 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Record APK signing certificate
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/debug/app-debug.apk"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -f "$apk"
+          test -n "$apksigner"
+          certificate_info="$("$apksigner" verify --print-certs "$apk")"
+          printf '%s\n' "$certificate_info" |
+            awk '/Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }' \
+              > signing-certificate.txt
+          test -s signing-certificate.txt
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Elibrary-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            signing-certificate.txt
           retention-days: 14

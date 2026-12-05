@@ -1,10 +1,22 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { HashRouter } from "react-router-dom";
+import { Capacitor } from "@capacitor/core";
 import App from "./App";
 import { AuthProvider } from "./auth/AuthProvider";
 import "./styles.css";
 import { updateAndroidStatusBar } from "./lib/androidSystemBars";
+
+if (
+  !Capacitor.isNativePlatform() &&
+  window.location.pathname === "/auth/callback"
+) {
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `/#/auth/callback${window.location.search}${window.location.hash}`,
+  );
+}
 
 const darkMode = window.localStorage.getItem("elibrary-theme") === "dark";
 if (darkMode) {

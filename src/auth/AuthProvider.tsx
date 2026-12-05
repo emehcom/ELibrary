@@ -1,9 +1,17 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { useNavigate } from "react-router-dom";
-import { supabase } from "../lib/supabase";
+import { recoverySupabase, supabase } from "../lib/supabase";
 
 type AuthContextValue = {
   session: Session | null;
@@ -11,80 +19,210 @@ type AuthContextValue = {
   role: "user" | "admin" | null;
   accountStatus: "active" | "deactivated" | null;
   displayName: string | null;
+  recoverySession: Session | null;
   recoveryEventPending: boolean;
   loading: boolean;
   refreshAccount: () => Promise<void>;
 };
-const AuthContext = createContext<AuthContextValue>({ session: null, user: null, role: null, accountStatus: null, displayName: null, recoveryEventPending: false, loading: true, refreshAccount: async () => {} });
+
+const AuthContext = createContext<AuthContextValue>({
+  session: null,
+  user: null,
+  role: null,
+  accountStatus: null,
+  displayName: null,
+  recoverySession: null,
+  recoveryEventPending: false,
+  loading: true,
+  refreshAccount: async () => {},
+});
+
+const CALLBACK_QUERY_KEYS = [
+  "flow",
+  "type",
+  "token_hash",
+  "code",
+  "error",
+  "error_code",
+  "error_description",
+];
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const sessionRef = useRef<Session | null>(null);
+  const activeUserIdRef = useRef<string | null>(null);
+  const authRevisionRef = useRef(0);
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<"user" | "admin" | null>(null);
-  const [accountStatus, setAccountStatus] = useState<"active" | "deactivated" | null>(null);
+  const [accountStatus, setAccountStatus] = useState<
+    "active" | "deactivated" | null
+  >(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
+  const [recoverySession, setRecoverySession] = useState<Session | null>(null);
   const [recoveryEventPending, setRecoveryEventPending] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  async function refreshAccount(currentUser?: User | null) {
-    const target = currentUser === undefined ? session?.user : currentUser;
-    if (!target) { setRole(null); setAccountStatus(null); setDisplayName(null); return; }
-    const [{ data: roleRow }, { data: profile }] = await Promise.all([
-      supabase.from("user_roles").select("role").eq("user_id", target.id).maybeSingle(),
-      supabase.from("profiles").select("status,display_name").eq("id", target.id).maybeSingle(),
-    ]);
-    setRole(roleRow?.role === "admin" ? "admin" : "user");
-    setAccountStatus(profile?.status === "deactivated" ? "deactivated" : "active");
-    setDisplayName(profile?.display_name ?? null);
-  }
+  const loadAccount = useCallback(
+    async (currentSession: Session | null, revision: number) => {
+      const currentUser = currentSession?.user;
+      if (!currentUser) {
+        if (revision !== authRevisionRef.current) return;
+        setRole(null);
+        setAccountStatus(null);
+        setDisplayName(null);
+        setLoading(false);
+        return;
+      }
+
+      const [{ data: roleRow, error: roleError }, { data: profile, error: profileError }] =
+        await Promise.all([
+          supabase
+            .from("user_roles")
+            .select("role")
+            .eq("user_id", currentUser.id)
+            .maybeSingle(),
+          supabase
+            .from("profiles")
+            .select("status,display_name")
+            .eq("id", currentUser.id)
+            .maybeSingle(),
+        ]);
+
+      if (revision !== authRevisionRef.current) return;
+      if (activeUserIdRef.current !== currentUser.id) return;
+
+      if (roleError) {
+        console.error("Could not load the user's role:", roleError.message);
+      }
+      if (profileError) {
+        console.error("Could not load the user's profile:", profileError.message);
+      }
+
+      setRole(roleError ? null : roleRow?.role === "admin" ? "admin" : "user");
+      setAccountStatus(
+        profileError
+          ? null
+          : profile?.status === "deactivated"
+            ? "deactivated"
+            : "active",
+      );
+      setDisplayName(profileError ? null : profile?.display_name ?? null);
+      setLoading(false);
+    },
+    [],
+  );
+
+  const refreshAccount = useCallback(async () => {
+    const revision = ++authRevisionRef.current;
+    await loadAccount(sessionRef.current, revision);
+  }, [loadAccount]);
 
   useEffect(() => {
-    let mounted = true;
-    supabase.auth.getSession().then(async ({ data, error }) => {
-      if (error) console.error("Could not restore session:", error.message);
-      if (!mounted) return;
-      setSession(data.session);
-      await refreshAccount(data.session?.user ?? null);
-      if (mounted) setLoading(false);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (event === "PASSWORD_RECOVERY") {
-        setRecoveryEventPending(true);
-      } else if (event === "SIGNED_OUT" || event === "USER_UPDATED") {
-        setRecoveryEventPending(false);
-      }
-      setSession(nextSession);
-      // Fetch role/status after the auth event before protected admin routes render.
-      queueMicrotask(() => { void refreshAccount(nextSession?.user ?? null).finally(() => setLoading(false)); });
-    });
+    let disposed = false;
     let appListener: { remove: () => Promise<void> } | undefined;
-    if (Capacitor.isNativePlatform()) {
-      void App.addListener("appUrlOpen", ({ url }) => {
-        try {
-          const parsed = new URL(url);
-          const callbackParams = new URLSearchParams(parsed.searchParams);
-          new URLSearchParams(parsed.hash.replace(/^#/, "")).forEach(
-            (value, name) => callbackParams.set(name, value),
-          );
-          const flow = callbackParams.get("flow");
-          const query = callbackParams.toString();
-          if (flow === "signup" || flow === "recovery") {
-            navigate(`/auth/callback?${query}`, { replace: true });
-          }
-        } catch (error) {
-          console.error("Could not process authentication deep link:", error);
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, nextSession) => {
+        const revision = ++authRevisionRef.current;
+        sessionRef.current = nextSession;
+        activeUserIdRef.current = nextSession?.user.id ?? null;
+        setSession(nextSession);
+        setRole(null);
+        setAccountStatus(null);
+        setDisplayName(null);
+        setLoading(true);
+
+        queueMicrotask(() => {
+          void loadAccount(nextSession, revision).catch((error: unknown) => {
+            console.error("Could not load authenticated account details:", error);
+            if (revision === authRevisionRef.current) setLoading(false);
+          });
+        });
+      },
+    );
+    const { data: recoveryListener } =
+      recoverySupabase.auth.onAuthStateChange((event, nextSession) => {
+        setRecoverySession(nextSession);
+        if (event === "PASSWORD_RECOVERY") {
+          setRecoveryEventPending(true);
+        } else if (event === "SIGNED_OUT") {
+          setRecoveryEventPending(false);
         }
-      }).then((listener) => {
-        appListener = listener;
       });
+
+    function handleAppUrl(url: string) {
+      try {
+        const parsed = new URL(url);
+        if (
+          parsed.protocol !== "https:" ||
+          parsed.hostname !== "myelibrary.org" ||
+          parsed.pathname !== "/auth/callback"
+        ) {
+          return;
+        }
+
+        const params = new URLSearchParams();
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+        for (const key of CALLBACK_QUERY_KEYS) {
+          const value =
+            parsed.searchParams.get(key) ?? hashParams.get(key);
+          if (value) params.set(key, value);
+        }
+        if (params.get("flow") === "signup" || params.get("flow") === "recovery") {
+          navigate(`/auth/callback?${params.toString()}`, { replace: true });
+        }
+      } catch (error) {
+        console.error("Could not process authentication App Link:", error);
+      }
     }
+
+    if (Capacitor.isNativePlatform()) {
+      void (async () => {
+        try {
+          const listener = await App.addListener("appUrlOpen", ({ url }) => {
+            handleAppUrl(url);
+          });
+          if (disposed) {
+            await listener.remove();
+          } else {
+            appListener = listener;
+          }
+
+          const launch = await App.getLaunchUrl();
+          if (launch?.url && !disposed) handleAppUrl(launch.url);
+        } catch (error) {
+          console.error("Could not register authentication App Link handling:", error);
+        }
+      })();
+    }
+
     return () => {
-      mounted = false;
-      listener.subscription.unsubscribe();
+      disposed = true;
+      authListener.subscription.unsubscribe();
+      recoveryListener.subscription.unsubscribe();
       if (appListener) void appListener.remove();
     };
-  }, [navigate]);
+  }, [loadAccount, navigate]);
 
-  return <AuthContext.Provider value={{ session, user: session?.user ?? null, role, accountStatus, displayName, recoveryEventPending, loading, refreshAccount: () => refreshAccount() }}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider
+      value={{
+        session,
+        user: session?.user ?? null,
+        role,
+        accountStatus,
+        displayName,
+        recoverySession,
+        recoveryEventPending,
+        loading,
+        refreshAccount,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 }
-export function useAuth() { return useContext(AuthContext); }
+
+export function useAuth() {
+  return useContext(AuthContext);
+}

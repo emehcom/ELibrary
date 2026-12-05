@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { supabase } from "../lib/supabase";
+import type { Session } from "@supabase/supabase-js";
+import {
+  recoverySupabase,
+  supabase,
+  withRecoverySession,
+} from "../lib/supabase";
 
 type CallbackResult = {
   destination?: string;
@@ -8,118 +13,174 @@ type CallbackResult = {
 };
 
 const callbackResults = new Map<string, Promise<CallbackResult>>();
+const processedCallbacks = new Set<string>();
 
 function getCallbackValues() {
-  const search = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location.search);
   const rawHash = window.location.hash.replace(/^#/, "");
-  const hashParams = new URLSearchParams();
-  for (const hashSegment of rawHash.split("#")) {
-    const queryPart = hashSegment.includes("?")
-      ? hashSegment.slice(hashSegment.indexOf("?") + 1)
-      : hashSegment.includes("=")
-        ? hashSegment
+
+  for (const segment of rawHash.split("#")) {
+    const queryIndex = segment.indexOf("?");
+    const query = queryIndex >= 0
+      ? segment.slice(queryIndex + 1)
+      : segment.includes("=")
+        ? segment
         : "";
-    if (queryPart) {
-      const segmentParams = new URLSearchParams(queryPart);
-      segmentParams.forEach((value, name) => hashParams.set(name, value));
-    }
+    new URLSearchParams(query).forEach((value, key) => {
+      if (!params.has(key)) params.set(key, value);
+    });
   }
 
-  const get = (name: string) =>
-    search.get(name) ?? hashParams.get(name);
+  const type = params.get("type");
+  const flow = params.get("flow") ??
+    (type === "recovery" ? "recovery" : type === "signup" ? "signup" : null);
 
   return {
-    flow: get("flow"),
-    code: get("code"),
-    accessToken: get("access_token"),
-    refreshToken: get("refresh_token"),
-    error: get("error"),
-    errorCode: get("error_code"),
-    errorDescription: get("error_description"),
+    flow,
+    type,
+    tokenHash: params.get("token_hash"),
+    code: params.get("code"),
+    error: params.get("error"),
+    errorCode: params.get("error_code"),
+    errorDescription: params.get("error_description"),
+  };
+}
+
+function invalidResult(flow: string | null, message: string): CallbackResult {
+  return {
+    destination: flow === "recovery"
+      ? "/reset-password?status=invalid"
+      : undefined,
+    message,
   };
 }
 
 async function validateCallback(): Promise<CallbackResult> {
   const values = getCallbackValues();
 
+  if (values.flow === "recovery") {
+    return withRecoverySession(async () => {
+      const { error } = await recoverySupabase.auth.signOut({ scope: "local" });
+      if (error) {
+        return invalidResult(
+          values.flow,
+          "Could not safely prepare the recovery flow. Please request a fresh link.",
+        );
+      }
+      return validateCallbackValues(values, recoverySupabase);
+    });
+  }
+
+  return validateCallbackValues(values, supabase);
+}
+
+async function validateCallbackValues(
+  values: ReturnType<typeof getCallbackValues>,
+  client: typeof supabase,
+): Promise<CallbackResult> {
   if (values.error) {
-    const description = values.errorDescription
-      ? values.errorDescription.replace(/\+/g, " ")
-      : values.errorCode === "otp_expired"
-        ? "This authentication link has expired."
-        : "This authentication link is invalid or has already been used.";
-    sessionStorage.removeItem("elibrary-recovery-user-id");
-    return {
-      destination: values.flow === "recovery"
-        ? "/reset-password?status=invalid"
-        : undefined,
-      message: description,
-    };
+    return invalidResult(
+      values.flow,
+      values.errorDescription ??
+        (values.errorCode === "otp_expired"
+          ? "This authentication link has expired."
+          : "This authentication link is invalid or has already been used."),
+    );
   }
 
   if (values.flow !== "signup" && values.flow !== "recovery") {
-    return {
-      message: "This authentication link is missing its intended flow.",
-    };
+    return invalidResult(null, "This authentication link is missing its intended flow.");
   }
 
-  const { error: signOutError } = await supabase.auth.signOut({
-    scope: "local",
-  });
-  if (signOutError) {
-    return { message: "Could not safely prepare the authentication callback. Please try again." };
-  }
+  let session: Session | null = null;
 
-  let authError: Error | null = null;
+  if (values.tokenHash) {
+    const allowedTypes = values.flow === "recovery"
+      ? ["recovery"]
+      : ["email", "signup"];
+    if (!values.type || !allowedTypes.includes(values.type)) {
+      return invalidResult(values.flow, "This authentication link has an invalid type.");
+    }
 
-  if (values.code) {
-    const { error } = await supabase.auth.exchangeCodeForSession(values.code);
-    authError = error;
-  } else if (values.accessToken && values.refreshToken) {
-    const { error } = await supabase.auth.setSession({
-      access_token: values.accessToken,
-      refresh_token: values.refreshToken,
+    const { data, error } = await client.auth.verifyOtp({
+      token_hash: values.tokenHash,
+      type: values.type,
     });
-    authError = error;
+    if (error) {
+      return invalidResult(
+        values.flow,
+        "This authentication link is invalid, expired, or has already been used.",
+      );
+    }
+    session = data.session;
+  } else if (values.code) {
+    const { data, error } = await client.auth.exchangeCodeForSession(values.code);
+    if (error) {
+      return invalidResult(
+        values.flow,
+        "This authentication link is invalid, expired, or has already been used.",
+      );
+    }
+    session = data.session;
   } else {
-    authError = new Error("No authentication token was provided.");
+    return invalidResult(
+      values.flow,
+      "This link does not contain a supported authentication credential. Request a fresh email.",
+    );
   }
 
-  if (authError) {
-    sessionStorage.removeItem("elibrary-recovery-user-id");
-    return {
-      destination: values.flow === "recovery"
-        ? "/reset-password?status=invalid"
-        : undefined,
-      message: "This authentication link is invalid, expired, or has already been used.",
-    };
+  if (!session) {
+    return invalidResult(
+      values.flow,
+      "The authentication link did not establish a valid session.",
+    );
   }
 
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData.user) {
-    await supabase.auth.signOut({ scope: "local" });
-    sessionStorage.removeItem("elibrary-recovery-user-id");
-    return { message: "The authenticated account could not be verified." };
+  const { data: userData, error: userError } = await client.auth.getUser();
+  if (
+    userError ||
+    !userData.user ||
+    userData.user.id !== session.user.id
+  ) {
+    await client.auth.signOut({ scope: "local" });
+    return invalidResult(
+      values.flow,
+      "The authenticated account could not be securely verified.",
+    );
   }
 
-  if (values.flow === "recovery") {
-    sessionStorage.setItem("elibrary-recovery-user-id", userData.user.id);
-    return {
-      destination: "/reset-password?mode=recovery",
-      message: "Recovery link validated.",
-    };
-  }
-
-  return { destination: "/dashboard", message: "Email verified." };
+  return values.flow === "recovery"
+    ? {
+        destination: "/reset-password?mode=recovery",
+        message: "Recovery link validated.",
+      }
+    : { destination: "/dashboard", message: "Email verified." };
 }
 
 function getCallbackResult() {
   const url = window.location.href;
+  if (processedCallbacks.has(url)) {
+    return Promise.resolve(
+      invalidResult(
+        getCallbackValues().flow,
+        "This authentication link has already been processed. Request a fresh email if needed.",
+      ),
+    );
+  }
   const existingResult = callbackResults.get(url);
   if (existingResult) return existingResult;
 
   const result = validateCallback();
   callbackResults.set(url, result);
+  void result.then(
+    () => {
+      processedCallbacks.add(url);
+      callbackResults.delete(url);
+    },
+    () => {
+      callbackResults.delete(url);
+    },
+  );
   return result;
 }
 
@@ -160,9 +221,7 @@ export default function AuthCallback() {
     <div className="screen-center">
       {loading && <div className="spinner" />}
       <p>{message}</p>
-      {!loading && (
-        <Link to="/login">Return to sign in</Link>
-      )}
+      {!loading && <Link to="/login">Return to sign in</Link>}
     </div>
   );
 }

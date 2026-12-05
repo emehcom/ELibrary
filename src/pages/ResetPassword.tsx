@@ -2,7 +2,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { BookOpen } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { supabase } from "../lib/supabase";
+import {
+  recoverySupabase,
+  withRecoverySession,
+} from "../lib/supabase";
 import { getAuthRedirect } from "../lib/authRedirect";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -16,44 +19,67 @@ export default function ResetPassword() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { recoveryEventPending } = useAuth();
+  const { recoveryEventPending, recoverySession } = useAuth();
 
   useEffect(() => {
     if (searchParams.get("status") === "invalid") {
-      sessionStorage.removeItem("elibrary-recovery-user-id");
       setMode("request");
       setError("This password-reset link is invalid, expired, or has already been used.");
       return;
     }
 
     if (searchParams.get("mode") !== "recovery") return;
+    if (!recoveryEventPending) {
+      setMode("request");
+      setError("Open a valid password-reset link to continue, or request a fresh one.");
+      return;
+    }
 
-    void (async () => {
-      const expectedUserId = sessionStorage.getItem("elibrary-recovery-user-id");
-      if (!recoveryEventPending && !expectedUserId) return;
-      const { data: sessionData } = await supabase.auth.getSession();
+    let active = true;
+    async function validateRecoverySession() {
+      const { data: sessionData, error: sessionError } =
+        await recoverySupabase.auth.getSession();
       const { data: userData, error: userError } =
-        await supabase.auth.getUser();
+        await recoverySupabase.auth.getUser();
+      const verifiedSession = sessionData.session;
+      const verifiedUser = userData.user;
 
       if (
+        sessionError ||
         userError ||
-        !sessionData.session ||
-        !userData.user ||
-        !expectedUserId ||
-        userData.user.id !== expectedUserId
+        !recoveryEventPending ||
+        !recoverySession?.user ||
+        !verifiedSession ||
+        !verifiedUser ||
+        recoverySession.user.id !== verifiedSession.user.id ||
+        verifiedUser.id !== verifiedSession.user.id
       ) {
-        sessionStorage.removeItem("elibrary-recovery-user-id");
-        await supabase.auth.signOut({ scope: "local" });
-        setMode("request");
-        setError("This password-reset link is invalid or its session has expired.");
+        if (active) {
+          setMode("request");
+          setError("This password-reset session is invalid or has expired. Request a fresh link.");
+        }
         return;
       }
 
-      setMode("update");
-      setError("");
-      setNotice("Choose a new password for your Elibrary account.");
-    })();
-  }, [searchParams, recoveryEventPending]);
+      if (active) {
+        setMode("update");
+        setError("");
+        setNotice("Choose a new password for your Elibrary account.");
+      }
+    }
+
+    void validateRecoverySession().catch((validationError: unknown) => {
+      console.error("Could not validate password-recovery session:", validationError);
+      if (active) {
+        setMode("request");
+        setError("Could not validate this password-reset session. Request a fresh link.");
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [recoveryEventPending, recoverySession, searchParams]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -65,13 +91,17 @@ export default function ResetPassword() {
       if (mode === "request") {
         const redirectTo = getAuthRedirect("recovery");
 
-        const { error: resetError } =
-          await supabase.auth.resetPasswordForEmail(email.trim(), {
-            redirectTo,
-          });
+        const { error: resetError } = await recoverySupabase.auth.resetPasswordForEmail(
+          email.trim(),
+          { redirectTo },
+        );
 
         if (resetError) {
-          setError(resetError.message);
+          setError(
+            resetError.status === 429
+              ? "Too many recovery emails were requested. Please wait before trying again."
+              : resetError.message,
+          );
         } else {
           setNotice(
             "If an account exists for that email, a password-reset link has been sent. Check your inbox and spam folder."
@@ -81,11 +111,9 @@ export default function ResetPassword() {
         return;
       }
 
-      const { data: sessionData } = await supabase.auth.getSession();
-
-      if (!sessionData.session) {
+      if (!recoveryEventPending || !recoverySession?.user) {
         setError(
-          "Your password-reset session is missing or expired. Request a new reset link from the sign-in page."
+          "A valid password-reset session is required. Request a new reset link."
         );
         return;
       }
@@ -100,17 +128,49 @@ export default function ResetPassword() {
         return;
       }
 
-      const { error: updateError } = await supabase.auth.updateUser({
-        password,
+      const updateResult = await withRecoverySession(async () => {
+        const { data: sessionData, error: sessionError } =
+          await recoverySupabase.auth.getSession();
+        const { data: userData, error: userError } =
+          await recoverySupabase.auth.getUser();
+        if (
+          sessionError ||
+          userError ||
+          !sessionData.session ||
+          !userData.user ||
+          sessionData.session.user.id !== recoverySession.user.id ||
+          userData.user.id !== recoverySession.user.id
+        ) {
+          return {
+            error: "Your password-reset session is invalid or expired. Request a fresh link.",
+            signOutError: null,
+          };
+        }
+
+        const { data: updatedUser, error: updateError } =
+          await recoverySupabase.auth.updateUser({ password });
+        if (updateError) {
+          return { error: updateError.message, signOutError: null };
+        }
+        if (updatedUser.user.id !== recoverySession.user.id) {
+          return {
+            error: "The password update returned an unexpected account. Please contact support.",
+            signOutError: null,
+          };
+        }
+
+        const { error: signOutError } =
+          await recoverySupabase.auth.signOut({ scope: "local" });
+        return { error: null, signOutError };
       });
 
-      if (updateError) {
-        setError(updateError.message);
+      if (updateResult.error) {
+        setError(updateResult.error);
+      } else if (updateResult.signOutError) {
+        setError("Your password changed, but the recovery session could not be ended. Close this page and sign in again.");
       } else {
         setPassword("");
         setConfirmPassword("");
-        sessionStorage.removeItem("elibrary-recovery-user-id");
-        await supabase.auth.signOut({ scope: "local" });
         navigate("/login", {
           replace: true,
           state: { notice: "Your password has been updated. Sign in with your new password." },

@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { BookOpen } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { getAuthRedirect } from "../lib/authRedirect";
 
 export default function VerifyEmail() {
   const location = useLocation();
@@ -50,9 +51,9 @@ export default function VerifyEmail() {
         return;
       }
 
-      navigate("/books", { replace: true });
+      navigate("/dashboard", { replace: true });
     } catch {
-      setError("Verification failed. Please try again.");
+      setError("Network error while verifying your email. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -75,10 +76,15 @@ export default function VerifyEmail() {
       const { error: resendError } = await supabase.auth.resend({
         type: "signup",
         email: normalizedEmail,
+        options: { emailRedirectTo: getAuthRedirect("signup") },
       });
 
       if (resendError) {
-        setError(resendError.message);
+        setError(
+          resendError.status === 429
+            ? "Too many verification emails were requested. Please wait before trying again."
+            : resendError.message,
+        );
       } else {
         setNotice("If a new verification email can be sent, it should arrive shortly. Check your inbox and spam folder.");
       }
