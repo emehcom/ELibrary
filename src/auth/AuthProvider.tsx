@@ -62,8 +62,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void App.addListener("appUrlOpen", ({ url }) => {
         try {
           const parsed = new URL(url);
-          const flow = parsed.searchParams.get("flow");
-          const query = parsed.searchParams.toString();
+          const callbackParams = new URLSearchParams(parsed.searchParams);
+          new URLSearchParams(parsed.hash.replace(/^#/, "")).forEach(
+            (value, name) => callbackParams.set(name, value),
+          );
+          const flow = callbackParams.get("flow");
+          const query = callbackParams.toString();
           if (flow === "signup" || flow === "recovery") {
             navigate(`/auth/callback?${query}`, { replace: true });
           }

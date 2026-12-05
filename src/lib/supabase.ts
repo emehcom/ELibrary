@@ -24,7 +24,8 @@ export const supabase = createClient(
       flowType: Capacitor.isNativePlatform() ? "implicit" : "pkce",
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true,
+      // AuthCallback validates and exchanges callback tokens explicitly.
+      detectSessionInUrl: false,
     },
   }
 );

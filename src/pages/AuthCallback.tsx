@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+
+type CallbackResult = {
+  destination?: string;
+  message: string;
+};
+
+const callbackResults = new Map<string, Promise<CallbackResult>>();
 
 function getCallbackValues() {
   const search = new URLSearchParams(window.location.search);
@@ -32,85 +39,118 @@ function getCallbackValues() {
   };
 }
 
+async function validateCallback(): Promise<CallbackResult> {
+  const values = getCallbackValues();
+
+  if (values.error) {
+    const description = values.errorDescription
+      ? values.errorDescription.replace(/\+/g, " ")
+      : values.errorCode === "otp_expired"
+        ? "This authentication link has expired."
+        : "This authentication link is invalid or has already been used.";
+    sessionStorage.removeItem("elibrary-recovery-user-id");
+    return {
+      destination: values.flow === "recovery"
+        ? "/reset-password?status=invalid"
+        : undefined,
+      message: description,
+    };
+  }
+
+  if (values.flow !== "signup" && values.flow !== "recovery") {
+    return {
+      message: "This authentication link is missing its intended flow.",
+    };
+  }
+
+  const { error: signOutError } = await supabase.auth.signOut({
+    scope: "local",
+  });
+  if (signOutError) {
+    return { message: "Could not safely prepare the authentication callback. Please try again." };
+  }
+
+  let authError: Error | null = null;
+
+  if (values.code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(values.code);
+    authError = error;
+  } else if (values.accessToken && values.refreshToken) {
+    const { error } = await supabase.auth.setSession({
+      access_token: values.accessToken,
+      refresh_token: values.refreshToken,
+    });
+    authError = error;
+  } else {
+    authError = new Error("No authentication token was provided.");
+  }
+
+  if (authError) {
+    sessionStorage.removeItem("elibrary-recovery-user-id");
+    return {
+      destination: values.flow === "recovery"
+        ? "/reset-password?status=invalid"
+        : undefined,
+      message: "This authentication link is invalid, expired, or has already been used.",
+    };
+  }
+
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError || !userData.user) {
+    await supabase.auth.signOut({ scope: "local" });
+    sessionStorage.removeItem("elibrary-recovery-user-id");
+    return { message: "The authenticated account could not be verified." };
+  }
+
+  if (values.flow === "recovery") {
+    sessionStorage.setItem("elibrary-recovery-user-id", userData.user.id);
+    return {
+      destination: "/reset-password?mode=recovery",
+      message: "Recovery link validated.",
+    };
+  }
+
+  return { destination: "/dashboard", message: "Email verified." };
+}
+
+function getCallbackResult() {
+  const url = window.location.href;
+  const existingResult = callbackResults.get(url);
+  if (existingResult) return existingResult;
+
+  const result = validateCallback();
+  callbackResults.set(url, result);
+  return result;
+}
+
 export default function AuthCallback() {
   const navigate = useNavigate();
   const [message, setMessage] = useState("Validating your authentication link…");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
 
-    async function processCallback() {
-      const values = getCallbackValues();
-
-      if (values.error) {
-        const description = values.errorDescription
-          ? values.errorDescription.replace(/\+/g, " ")
-          : values.errorCode === "otp_expired"
-            ? "This authentication link has expired."
-            : "This authentication link is invalid or has already been used.";
-        if (!cancelled) setMessage(description);
-        if (values.flow === "recovery") {
-          sessionStorage.removeItem("elibrary-recovery-user-id");
-          window.setTimeout(() => navigate("/reset-password?status=invalid", { replace: true }), 800);
+    async function run() {
+      try {
+        const result = await getCallbackResult();
+        if (cancelled) return;
+        if (result.destination) {
+          navigate(result.destination, { replace: true });
+          return;
         }
-        return;
-      }
-
-      if (values.flow !== "signup" && values.flow !== "recovery") {
-        if (!cancelled) setMessage("This authentication link is missing its intended flow.");
-        return;
-      }
-
-      // A callback must not inherit or preserve a session belonging to another
-      // account. Clear the local session before validating the callback token.
-      await supabase.auth.signOut({ scope: "local" });
-
-      let authError: Error | null = null;
-
-      if (values.code) {
-        const { error } = await supabase.auth.exchangeCodeForSession(values.code);
-        authError = error;
-      } else if (values.accessToken && values.refreshToken) {
-        const { error } = await supabase.auth.setSession({
-          access_token: values.accessToken,
-          refresh_token: values.refreshToken,
-        });
-        authError = error;
-      } else {
-        const { data: existing } = await supabase.auth.getSession();
-        if (!existing.session) {
-          authError = new Error("No valid authentication session was found.");
+        setMessage(result.message);
+      } catch (error) {
+        console.error("Could not validate authentication callback:", error);
+        if (!cancelled) {
+          setMessage("We could not validate this link. Please request a fresh email.");
         }
-      }
-
-      if (authError) {
-        if (!cancelled) setMessage("This authentication link is invalid, expired, or has already been used.");
-        if (values.flow === "recovery") {
-          sessionStorage.removeItem("elibrary-recovery-user-id");
-          window.setTimeout(() => navigate("/reset-password?status=invalid", { replace: true }), 800);
-        }
-        return;
-      }
-
-      const { data: userData, error: userError } =
-        await supabase.auth.getUser();
-
-      if (userError || !userData.user) {
-        await supabase.auth.signOut({ scope: "local" });
-        sessionStorage.removeItem("elibrary-recovery-user-id");
-        if (!cancelled) setMessage("The authenticated account could not be verified.");
-        return;
-      }
-
-      if (values.flow === "recovery") {
-        sessionStorage.setItem("elibrary-recovery-user-id", userData.user.id);
-        navigate("/reset-password?mode=recovery", { replace: true });
-      } else {
-        navigate("/dashboard", { replace: true });
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
 
-    void processCallback();
+    void run();
     return () => {
       cancelled = true;
     };
@@ -118,8 +158,11 @@ export default function AuthCallback() {
 
   return (
     <div className="screen-center">
-      <div className="spinner" />
+      {loading && <div className="spinner" />}
       <p>{message}</p>
+      {!loading && (
+        <Link to="/login">Return to sign in</Link>
+      )}
     </div>
   );
 }

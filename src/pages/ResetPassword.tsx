@@ -26,13 +26,11 @@ export default function ResetPassword() {
       return;
     }
 
-    if (
-      searchParams.get("mode") !== "recovery" ||
-      !recoveryEventPending
-    ) return;
+    if (searchParams.get("mode") !== "recovery") return;
 
     void (async () => {
       const expectedUserId = sessionStorage.getItem("elibrary-recovery-user-id");
+      if (!recoveryEventPending && !expectedUserId) return;
       const { data: sessionData } = await supabase.auth.getSession();
       const { data: userData, error: userError } =
         await supabase.auth.getUser();
