@@ -95,7 +95,7 @@ export default function ResetPassword() {
         const redirectTo = getAuthRedirect("recovery");
 
         const { error: resetError } = await recoverySupabase.auth.resetPasswordForEmail(
-          email.trim(),
+          email.trim().toLowerCase(),
           { redirectTo },
         );
 
