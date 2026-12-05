@@ -5,11 +5,14 @@ import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
 import type { Book } from "../types";
 import { usePageRefresh } from "../components/PageRefreshContext";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function BookDetail() {
   const { id } = useParams();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { notify, notifyError } = useNotifications();
   const [book, setBook] = useState<Book | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -18,17 +21,31 @@ export default function BookDetail() {
 
   const loadBook = useCallback(async () => {
     if (!id) return;
-    const { data, error: fetchError } = await supabase
-      .from("books")
-      .select("*")
-      .eq("id", id)
-      .eq("status", "published")
-      .maybeSingle();
-    if (fetchError) setError(fetchError.message);
-    else setError("");
-    setBook(data as Book | null);
-    setBusy(false);
-  }, [id]);
+    try {
+      const { data, error: fetchError } = await supabase
+        .from("books")
+        .select("*")
+        .eq("id", id)
+        .eq("status", "published")
+        .maybeSingle();
+      if (fetchError) {
+        logSafeError("Could not load book details:", fetchError);
+        const message = safeErrorMessage(fetchError, "We couldn't load this book right now. Please try again.");
+        setError(message);
+        notify(message, "error");
+      } else {
+        setError("");
+        setBook(data as Book | null);
+      }
+    } catch (fetchError) {
+      logSafeError("Could not load book details:", fetchError);
+      const message = safeErrorMessage(fetchError, "We couldn't load this book right now. Please try again.");
+      setError(message);
+      notifyError(fetchError, message);
+    } finally {
+      setBusy(false);
+    }
+  }, [id, notify, notifyError]);
 
   useEffect(() => {
     void loadBook();
@@ -38,9 +55,21 @@ export default function BookDetail() {
 
   async function downloadBook() {
     if (!book) return;
-    const { data, error: signedError } = await supabase.functions.invoke("get-book-url", { body: { bookId: book.id, action: "download" } });
-    if (signedError || !data?.signedUrl) { setActionError(signedError?.message || data?.error || "Could not prepare the download."); return; }
-    window.location.assign(data.signedUrl);
+    try {
+      const { data, error: signedError } = await supabase.functions.invoke("get-book-url", { body: { bookId: book.id, action: "download" } });
+      if (signedError || !data?.signedUrl) {
+        const message = safeErrorMessage(signedError ?? data?.error, "We couldn't prepare the download. Please try again.");
+        setActionError(message);
+        notify(message, "error");
+        return;
+      }
+      window.location.assign(data.signedUrl);
+    } catch (error) {
+      logSafeError("Could not prepare book download:", error);
+      const message = safeErrorMessage(error, "We couldn't prepare the download. Please try again.");
+      setActionError(message);
+      notifyError(error, message);
+    }
   }
 
   async function deleteBook() {
@@ -57,7 +86,10 @@ export default function BookDetail() {
         .from("book-pdfs")
         .remove([book.file_path]);
       if (pdfError) {
-        setActionError(`Could not delete the PDF: ${pdfError.message}`);
+        logSafeError("Could not delete book PDF:", pdfError);
+        const message = safeErrorMessage(pdfError, "We couldn't delete this book. Please try again.");
+        setActionError(message);
+        notify(message, "error");
         return;
       }
 
@@ -70,9 +102,10 @@ export default function BookDetail() {
           .from("book-covers")
           .remove([coverPath]);
         if (coverError) {
-          setActionError(
-            `The PDF was removed, but its thumbnail could not be deleted: ${coverError.message}. Please retry.`,
-          );
+          logSafeError("Could not delete book thumbnail:", coverError);
+          const message = "The PDF was removed, but its thumbnail couldn't be deleted. Please try again.";
+          setActionError(message);
+          notify(message, "error");
           return;
         }
       }
@@ -85,9 +118,10 @@ export default function BookDetail() {
         .select("id")
         .maybeSingle();
       if (deleteError) {
-        setActionError(
-          `The book files were removed, but its record could not be deleted: ${deleteError.message}. Please retry.`,
-        );
+        logSafeError("Could not delete book record:", deleteError);
+        const message = "The book files were removed, but the book couldn't be fully deleted. Please contact support.";
+        setActionError(message);
+        notify(message, "error");
         return;
       }
       if (!data) {
@@ -99,11 +133,10 @@ export default function BookDetail() {
 
       navigate("/dashboard", { replace: true });
     } catch (deleteError) {
-      setActionError(
-        deleteError instanceof Error
-          ? `Could not delete the book: ${deleteError.message}`
-          : "Could not delete the book. Please try again.",
-      );
+      logSafeError("Could not delete book:", deleteError);
+      const message = safeErrorMessage(deleteError, "We couldn't delete this book. Please try again.");
+      setActionError(message);
+      notifyError(deleteError, message);
     } finally {
       setDeleting(false);
     }

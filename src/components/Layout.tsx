@@ -21,9 +21,12 @@ import {
   PageRefreshContext,
   type PageRefresh,
 } from "./PageRefreshContext";
+import { useNotifications } from "./NotificationProvider";
+import { logSafeError } from "../lib/errors";
 
 export default function Layout() {
   const { user, role } = useAuth();
+  const { notifyError } = useNotifications();
   const location = useLocation();
   const isReader = location.pathname.startsWith("/read/");
   const isBookCollection = location.pathname === "/books";
@@ -54,14 +57,15 @@ export default function Layout() {
     try {
       await refresh();
     } catch (error) {
-      console.error("Could not refresh the current page:", error);
+      logSafeError("Could not refresh the current page:", error);
       setRefreshError("Couldn't refresh. Pull down to try again.");
+      notifyError(error, "Couldn't refresh. Pull down to try again.");
     } finally {
       refreshingRef.current = false;
       setIsRefreshing(false);
       setPullDistance(0);
     }
-  }, []);
+  }, [notifyError]);
 
   useEffect(() => {
     if (!isAndroidApp || isReader) return;

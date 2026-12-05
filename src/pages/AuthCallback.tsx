@@ -6,6 +6,8 @@ import {
   supabase,
   withRecoverySession,
 } from "../lib/supabase";
+import { useNotifications } from "../components/NotificationProvider";
+import { logSafeError } from "../lib/errors";
 
 type CallbackResult = {
   destination?: string;
@@ -42,7 +44,6 @@ function getCallbackValues() {
     code: params.get("code"),
     error: params.get("error"),
     errorCode: params.get("error_code"),
-    errorDescription: params.get("error_description"),
   };
 }
 
@@ -80,7 +81,8 @@ async function validateCallback(): Promise<CallbackResult> {
 async function clearRecoverySession() {
   const { error } = await recoverySupabase.auth.signOut({ scope: "local" });
   if (error) {
-    console.error("Could not clear the recovery session:", error.message);
+    logSafeError("Could not clear the recovery session:", error);
+    throw error;
   }
 }
 
@@ -91,10 +93,9 @@ async function validateCallbackValues(
   if (values.error) {
     return invalidResult(
       values.flow,
-      values.errorDescription ??
-        (values.errorCode === "otp_expired"
-          ? "This authentication link has expired."
-          : "This authentication link is invalid or has already been used."),
+      values.errorCode === "otp_expired"
+        ? "This authentication link has expired."
+        : "This authentication link is invalid or has already been used.",
     );
   }
 
@@ -198,6 +199,7 @@ function getCallbackResult() {
 
 export default function AuthCallback() {
   const navigate = useNavigate();
+  const { notifyError } = useNotifications();
   const [message, setMessage] = useState("Validating your authentication link…");
   const [loading, setLoading] = useState(true);
 
@@ -214,8 +216,12 @@ export default function AuthCallback() {
         }
         setMessage(result.message);
       } catch (error) {
-        console.error("Could not validate authentication callback:", error);
+        logSafeError("Could not validate authentication callback:", error);
         if (!cancelled) {
+          notifyError(
+            error,
+            "We could not validate this link. Please request a fresh email.",
+          );
           setMessage("We could not validate this link. Please request a fresh email.");
         }
       } finally {
@@ -227,7 +233,7 @@ export default function AuthCallback() {
     return () => {
       cancelled = true;
     };
-  }, [navigate]);
+  }, [navigate, notifyError]);
 
   return (
     <div className="screen-center">

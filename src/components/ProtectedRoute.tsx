@@ -2,10 +2,13 @@ import { useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { supabase } from "../lib/supabase";
+import { useNotifications } from "./NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function ProtectedRoute() {
   const { user, loading, accountStatus } = useAuth();
   const location = useLocation();
+  const { notifyError } = useNotifications();
   const [signOutError, setSignOutError] = useState("");
 
   if (loading) {
@@ -34,12 +37,21 @@ export default function ProtectedRoute() {
         <button
           className="button button-secondary"
           onClick={async () => {
-            const { error } = await supabase.auth.signOut();
-            if (error) {
-              setSignOutError(`Could not sign out: ${error.message}`);
-              return;
+            try {
+              const { error } = await supabase.auth.signOut();
+              if (error) {
+                const message = safeErrorMessage(error, "Could not sign out. Please try again.");
+                setSignOutError(message);
+                notifyError(error, message);
+                return;
+              }
+              window.location.assign("/#/login");
+            } catch (error) {
+              logSafeError("Could not sign out:", error);
+              const message = safeErrorMessage(error, "Could not sign out. Please try again.");
+              setSignOutError(message);
+              notifyError(error, message);
             }
-            window.location.assign("/#/login");
           }}
         >
           Sign out

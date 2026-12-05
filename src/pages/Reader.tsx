@@ -15,6 +15,8 @@ import { supabase } from "../lib/supabase";
 import type { Book } from "../types";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -92,6 +94,7 @@ function getTouchDistance(touches: React.TouchList) {
 
 export default function Reader() {
   const { id } = useParams();
+  const { notify } = useNotifications();
 
   const [book, setBook] = useState<Book | null>(null);
   const [url, setUrl] = useState("");
@@ -217,7 +220,14 @@ export default function Reader() {
       if (!active) return;
 
       if (findError || !found) {
-        setError(findError?.message || "This book is not available.");
+        if (findError) {
+          logSafeError("Could not load book for reading:", findError);
+          const message = safeErrorMessage(findError, "We couldn't load this book right now. Please try again.");
+          setError(message);
+          notify(message, "error");
+        } else {
+          setError("This book is not available.");
+        }
         setLoading(false);
         return;
       }
@@ -239,7 +249,10 @@ export default function Reader() {
       if (!active) return;
 
       if (signedError || !data?.signedUrl) {
-        setError(signedError?.message || "Could not prepare the PDF.");
+        logSafeError("Could not prepare PDF for reading:", signedError ?? data?.error);
+        const message = safeErrorMessage(signedError ?? data?.error, "We couldn't open this book right now. Please try again.");
+        setError(message);
+        notify(message, "error");
       } else {
         setUrl(data.signedUrl);
         setPdfLoading(true);
@@ -248,14 +261,24 @@ export default function Reader() {
       setLoading(false);
     }
 
-    void load();
+    void load().catch((cause: unknown) => {
+      if (!active) return;
+      logSafeError("Could not load book for reading:", cause);
+      const message = safeErrorMessage(
+        cause,
+        "We couldn't open this book right now. Please try again.",
+      );
+      setError(message);
+      notify(message, "error");
+      setLoading(false);
+    });
 
     return () => {
       active = false;
       stopSpeaking();
       publishReadingContext(null);
     };
-  }, [id, stopSpeaking]);
+  }, [id, stopSpeaking, notify]);
 
   // Keep Favour updated with the page currently being read.
   useEffect(() => {
@@ -289,7 +312,7 @@ export default function Reader() {
         });
       } catch (cause) {
         if (!cancelled) {
-          console.error("Could not extract the current reading page:", cause);
+          logSafeError("Could not extract the current reading page:", cause);
         }
       }
     }
@@ -394,12 +417,13 @@ export default function Reader() {
     } catch (cause) {
       if (session !== speechSessionRef.current) return;
 
-      console.error("Could not extract PDF text:", cause);
+      logSafeError("Could not extract PDF text:", cause);
       setSpeechError("Could not prepare this PDF for audio reading.");
+      notify("Could not prepare this PDF for audio reading. Please try again.", "error");
       setSpeechPreparing(false);
       setSpeechStatus("idle");
     }
-  }, [speechPreparing, speakChunk]);
+  }, [speechPreparing, speakChunk, notify]);
 
   const pauseOrResume = useCallback(() => {
     if (!("speechSynthesis" in window)) return;
@@ -433,12 +457,13 @@ export default function Reader() {
   }, []);
 
   const onDocumentLoadError = useCallback((cause: Error) => {
-    console.error("PDF rendering failed:", cause);
+    logSafeError("PDF rendering failed:", cause);
     pdfRef.current = null;
     setPdfLoading(false);
     setError("The PDF could not be displayed. Check your connection and try again.");
+    notify("The PDF could not be displayed. Check your connection and try again.", "error");
     publishReadingContext(null);
-  }, []);
+  }, [notify]);
 
   // Pinch-to-zoom using two fingers.
   function handleTouchStart(event: React.TouchEvent<HTMLDivElement>) {

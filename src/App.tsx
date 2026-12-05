@@ -50,8 +50,8 @@ export default function App() {
     <>
       {!isSupabaseConfigured && (
         <div className="config-banner">
-          Setup required: add your Supabase URL and anon key in{" "}
-          <code>.env.local</code> to enable accounts and book storage.
+          Some Elibrary services are temporarily unavailable. Please try again
+          later.
         </div>
       )}
 

@@ -15,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { useNotifications } from "./NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 type ChatMessage = {
   id: string;
@@ -35,6 +37,7 @@ type ActiveReadingContext = {
 };
 
 export default function FavourChat({ userId }: FavourChatProps) {
+  const { notify, notifyError } = useNotifications();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [notice, setNotice] = useState("");
@@ -136,23 +139,33 @@ function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
       setLoadingMessages(true);
       setNotice("");
 
-      const { data, error } = await supabase
-        .from("favour_messages")
-        .select("id, role, content")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: true })
-        .limit(200);
+      try {
+        const { data, error } = await supabase
+          .from("favour_messages")
+          .select("id, role, content")
+          .eq("user_id", userId)
+          .order("created_at", { ascending: true })
+          .limit(200);
 
-      if (cancelled) return;
+        if (cancelled) return;
 
-      if (error) {
-        console.error("Could not load Favour messages:", error.message);
-        setNotice("Couldn't load your saved conversation. Please refresh.");
-      } else {
-        setMessages((data ?? []) as ChatMessage[]);
+        if (error) {
+          logSafeError("Could not load Favour messages:", error);
+          const message = safeErrorMessage(error, "Couldn't load your saved conversation. Please refresh.");
+          setNotice(message);
+          notify(message, "error");
+        } else {
+          setMessages((data ?? []) as ChatMessage[]);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        logSafeError("Could not load Favour messages:", error);
+        const message = safeErrorMessage(error, "Couldn't load your saved conversation. Please refresh.");
+        setNotice(message);
+        notifyError(error, message);
+      } finally {
+        if (!cancelled) setLoadingMessages(false);
       }
-
-      setLoadingMessages(false);
     }
 
     void loadMessages();
@@ -160,7 +173,7 @@ function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, notify, notifyError]);
 
   useEffect(() => {
     return () => {
@@ -205,7 +218,8 @@ function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
       .limit(200);
 
     if (error) {
-      console.error("Could not refresh Favour messages:", error.message);
+      logSafeError("Could not refresh Favour messages:", error);
+      notifyError(error, "Couldn't refresh your saved conversation. Please try again.");
       return;
     }
 
@@ -235,11 +249,13 @@ function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
       });
 
       if (error || !data) {
-        console.error("Favour AI request failed:", error ?? data);
-        setNotice(
-          data?.error ??
-            "Favour couldn't reply just now. Please try again later.",
+        logSafeError("Favour AI request failed:", error ?? data?.error);
+        const message = safeErrorMessage(
+          error ?? data?.error,
+          "Favour couldn't reply just now. Please try again later.",
         );
+        setNotice(message);
+        notify(message, "error");
         await refreshMessages();
         return;
       }
@@ -271,22 +287,30 @@ function handleLauncherPointerUp(event: PointerEvent<HTMLButtonElement>) {
         };
 
         setMessages((current) => [...current, temporaryReply]);
-        setNotice(
-          data.warning ??
-            "Favour replied, but the response could not be saved to your history.",
+        const message = safeErrorMessage(
+          data.warning,
+          "Favour replied, but the response could not be saved to your history.",
         );
+        setNotice(message);
+        notify(message, "warning");
         return;
       }
 
-      setNotice(
-        data.error ?? "Favour could not generate a response. Please try again.",
+      const message = safeErrorMessage(
+        data.error,
+        "Favour could not generate a response. Please try again.",
       );
+      setNotice(message);
+      notify(message, "error");
       await refreshMessages();
     } catch (error) {
-      console.error("Unexpected Favour chat error:", error);
-      setNotice(
+      logSafeError("Unexpected Favour chat error:", error);
+      const message = safeErrorMessage(
+        error,
         "A connection error occurred. Check your internet connection and try again.",
       );
+      setNotice(message);
+      notifyError(error, message);
       await refreshMessages();
     } finally {
       setSending(false);

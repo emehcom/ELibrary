@@ -4,6 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { pdfjs } from "react-pdf";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_THUMBNAIL_SIZE = 5 * 1024 * 1024;
@@ -101,6 +103,7 @@ async function createThumbnailFromPdf(file: File): Promise<Blob> {
 export default function Upload() {
   const { user, displayName } = useAuth();
   const navigate = useNavigate();
+  const { notify, notifyError } = useNotifications();
   const inputRef = useRef<HTMLInputElement>(null);
   const thumbnailInputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -134,7 +137,7 @@ export default function Upload() {
     const chosen = event.target.files?.[0];
     if (!chosen) return;
     if (chosen.type !== "application/pdf" && !chosen.name.toLowerCase().endsWith(".pdf")) { setError("Choose a PDF file."); return; }
-    if (chosen.size > MAX_FILE_SIZE) { setError("This starter version supports PDFs up to 50 MB."); return; }
+    if (chosen.size > MAX_FILE_SIZE) { setError("The selected file exceeds the 50 MB upload limit."); return; }
     setError(""); setFile(chosen);
     if (!title) setTitle(chosen.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " "));
   }
@@ -178,7 +181,10 @@ export default function Upload() {
           upsert: false,
         });
       if (uploadError) {
-        setError(`PDF storage upload failed: ${uploadError.message}`);
+          logSafeError("PDF upload failed:", uploadError);
+          const message = safeErrorMessage(uploadError, "Your upload could not be completed. Please try again.");
+          setError(message);
+          notify(message, "error");
         return;
       }
 
@@ -193,11 +199,15 @@ export default function Upload() {
         const { error: cleanupError } = await supabase.storage
           .from("book-pdfs")
           .remove([filePath]);
-        setError(
-          `Thumbnail upload failed: ${coverUploadError.message}${
-            cleanupError ? ` PDF cleanup also failed: ${cleanupError.message}` : ""
-          }`,
+        if (cleanupError) logSafeError("Could not clean up incomplete PDF upload:", cleanupError);
+        const message = safeErrorMessage(
+          coverUploadError,
+          cleanupError
+            ? "Your thumbnail could not be uploaded. Please try again. The incomplete PDF may need to be removed."
+            : "Your thumbnail could not be uploaded. Please try again.",
         );
+        setError(message);
+        notify(message, "error");
         return;
       }
 
@@ -225,27 +235,26 @@ export default function Upload() {
           supabase.storage.from("book-pdfs").remove([filePath]),
           supabase.storage.from("book-covers").remove([coverPath]),
         ]);
-        const cleanupErrors = [pdfCleanup.error, coverCleanup.error]
-          .flatMap((cleanupError) =>
-            cleanupError ? [cleanupError.message] : [],
-          );
-        setError(
-          `${insertError.message}${
-            cleanupErrors.length
-              ? ` File cleanup also failed: ${cleanupErrors.join("; ")}`
-              : ""
-          }`,
+        if (pdfCleanup.error) logSafeError("Could not clean up incomplete PDF upload:", pdfCleanup.error);
+        if (coverCleanup.error) logSafeError("Could not clean up incomplete thumbnail upload:", coverCleanup.error);
+        const cleanupFailed = Boolean(pdfCleanup.error || coverCleanup.error);
+        const message = safeErrorMessage(
+          insertError,
+          cleanupFailed
+            ? "Your book could not be published. Please try again. Some uploaded files may need to be removed."
+            : "Your book could not be published. Please try again.",
         );
+        setError(message);
+        notify(message, "error");
         return;
       }
 
       navigate(`/books/${data.id}`);
     } catch (uploadError) {
-      setError(
-        uploadError instanceof Error
-          ? `Could not complete the upload: ${uploadError.message}`
-          : "Could not complete the upload.",
-      );
+      logSafeError("Could not complete book upload:", uploadError);
+      const message = safeErrorMessage(uploadError, "Your upload could not be completed. Please try again.");
+      setError(message);
+      notifyError(uploadError, message);
     } finally {
       setBusy(false);
     }

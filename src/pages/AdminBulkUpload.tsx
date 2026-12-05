@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { ArrowLeft, FileText, X, UploadCloud } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const categories = [
@@ -44,6 +46,7 @@ export default function AdminBulkUpload() {
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const { notifyError } = useNotifications();
 
   function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.target.files ?? []);
@@ -185,18 +188,25 @@ export default function AdminBulkUpload() {
           )
         );
       } catch (caught) {
-        let message =
-          caught instanceof Error ? caught.message : "Unknown upload error.";
-
+        logSafeError("Bulk book upload failed:", caught);
+        let fallback = "This book could not be uploaded. Please try again.";
         if (storageUploaded) {
-          const { error: cleanupError } = await supabase.storage
-            .from("book-pdfs")
-            .remove([filePath]);
+          try {
+            const { error: cleanupError } = await supabase.storage
+              .from("book-pdfs")
+              .remove([filePath]);
 
-          if (cleanupError) {
-            message += ` Cleanup also failed: ${cleanupError.message}`;
+            if (cleanupError) {
+              logSafeError("Could not clean up incomplete bulk upload:", cleanupError);
+              fallback = "This book could not be uploaded. Please try again. The incomplete file may need to be removed.";
+            }
+          } catch (cleanupError) {
+            logSafeError("Could not clean up incomplete bulk upload:", cleanupError);
+            fallback = "This book could not be uploaded. Please try again. The incomplete file may need to be removed.";
           }
         }
+        const message = safeErrorMessage(caught, fallback);
+        notifyError(caught, message);
 
         setBooks((current) =>
           current.map((item) =>

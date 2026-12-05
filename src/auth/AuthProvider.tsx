@@ -12,6 +12,8 @@ import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { useNavigate } from "react-router-dom";
 import { recoverySupabase, supabase } from "../lib/supabase";
+import { useNotifications } from "../components/NotificationProvider";
+import { logSafeError } from "../lib/errors";
 
 type AuthContextValue = {
   session: Session | null;
@@ -51,6 +53,7 @@ const CALLBACK_QUERY_KEYS = [
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const { notifyError } = useNotifications();
   const sessionRef = useRef<Session | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const authRevisionRef = useRef(0);
@@ -96,10 +99,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (activeUserIdRef.current !== currentUser.id) return;
 
       if (roleError) {
-        console.error("Could not load the user's role:", roleError.message);
+        logSafeError("Could not load the user's role:", roleError);
       }
       if (profileError) {
-        console.error("Could not load the user's profile:", profileError.message);
+        logSafeError("Could not load the user's profile:", profileError);
+      }
+      if (roleError || profileError) {
+        notifyError(
+          roleError || profileError,
+          "We couldn't load your account details. Some features may be unavailable.",
+        );
       }
 
       setRole(roleError ? null : roleRow?.role === "admin" ? "admin" : "user");
@@ -113,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setDisplayName(profileError ? null : profile?.display_name ?? null);
       setLoading(false);
     },
-    [],
+    [notifyError],
   );
 
   const refreshAccount = useCallback(async () => {
@@ -166,7 +175,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               scope: "local",
             });
             if (error) {
-              console.error("Could not clear an invalid recovery session:", error.message);
+              logSafeError("Could not clear an invalid recovery session:", error);
+              notifyError(error, "We couldn't clear the password-reset session.");
             }
           }
           return;
@@ -177,7 +187,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setRecoveryLoading(false);
       } catch (error) {
         if (revision !== recoveryRevisionRef.current) return;
-        console.error("Could not validate the recovery session:", error);
+        logSafeError("Could not validate the recovery session:", error);
+        notifyError(error, "We couldn't validate your session. Please try again.");
         setRecoverySession(null);
         setRecoveryAuthorized(false);
         setRecoveryLoading(false);
@@ -197,7 +208,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         queueMicrotask(() => {
           void loadAccount(nextSession, revision).catch((error: unknown) => {
-            console.error("Could not load authenticated account details:", error);
+            logSafeError("Could not load authenticated account details:", error);
+            notifyError(
+              error,
+              "We couldn't load your account details. Please try again.",
+            );
             if (revision === authRevisionRef.current) setLoading(false);
           });
         });
@@ -225,7 +240,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ({ data, error }) => {
         if (initialRecoveryRevision !== recoveryRevisionRef.current) return;
         if (error) {
-          console.error("Could not restore the recovery session:", error.message);
+          logSafeError("Could not restore the recovery session:", error);
+          notifyError(error, "We couldn't restore your password-reset session.");
           setRecoverySession(null);
           setRecoveryAuthorized(false);
           setRecoveryLoading(false);
@@ -235,7 +251,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       (error: unknown) => {
         if (initialRecoveryRevision !== recoveryRevisionRef.current) return;
-        console.error("Could not restore the recovery session:", error);
+        logSafeError("Could not restore the recovery session:", error);
+        notifyError(error, "We couldn't restore your password-reset session.");
         setRecoverySession(null);
         setRecoveryAuthorized(false);
         setRecoveryLoading(false);
@@ -264,7 +281,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           navigate(`/auth/callback?${params.toString()}`, { replace: true });
         }
       } catch (error) {
-        console.error("Could not process authentication App Link:", error);
+        logSafeError("Could not process authentication App Link:", error);
+        notifyError(error, "We couldn't open that authentication link.");
       }
     }
 
@@ -283,7 +301,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const launch = await App.getLaunchUrl();
           if (launch?.url && !disposed) handleAppUrl(launch.url);
         } catch (error) {
-          console.error("Could not register authentication App Link handling:", error);
+          logSafeError("Could not register authentication App Link handling:", error);
+          notifyError(error, "Authentication links are temporarily unavailable.");
         }
       })();
     }
@@ -295,7 +314,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       recoveryListener.subscription.unsubscribe();
       if (appListener) void appListener.remove();
     };
-  }, [loadAccount, navigate]);
+  }, [loadAccount, navigate, notifyError]);
 
   return (
     <AuthContext.Provider

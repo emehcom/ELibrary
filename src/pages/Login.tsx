@@ -3,6 +3,8 @@ import { BookOpen, Eye, EyeOff } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { isSupabaseConfigured } from "../lib/supabase";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -11,6 +13,7 @@ export default function Login() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
+  const { notify, notifyError } = useNotifications();
   const location = useLocation();
   const [notice] = useState(
     (location.state as { notice?: string } | null)?.notice ?? "",
@@ -21,14 +24,31 @@ export default function Login() {
     event.preventDefault();
     setError("");
     if (!isSupabaseConfigured) {
-      setError("Connect your Supabase project first. Copy .env.example to .env.local and add your project URL and anon key.");
+      const message = "Sign in is temporarily unavailable. Please try again later.";
+      setError(message);
+      notify(message, "error");
       return;
     }
     setBusy(true);
-    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
-    setBusy(false);
-    if (authError) setError(authError.message);
-    else navigate(destination, { replace: true });
+    try {
+      const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
+      if (authError) {
+        const message = safeErrorMessage(
+          authError,
+          "We couldn't sign you in. Please check your details and try again.",
+        );
+        setError(message);
+        notify(message, "error");
+      } else {
+        navigate(destination, { replace: true });
+      }
+    } catch (authError) {
+      logSafeError("Sign in failed:", authError);
+      notifyError(authError, "We couldn't sign you in. Please try again.");
+      setError(safeErrorMessage(authError, "We couldn't sign you in. Please try again."));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

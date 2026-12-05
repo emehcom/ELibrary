@@ -13,6 +13,8 @@ import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../auth/AuthProvider";
 import { usePageRefresh } from "../components/PageRefreshContext";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 type ProfileRow = {
   id: string;
@@ -47,13 +49,15 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyUser, setBusyUser] = useState<string | null>(null);
+  const { notify, notifyError } = useNotifications();
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
 
-    const [userResult, bookResult, eventResult, statsResult] =
-      await Promise.all([
+    try {
+      const [userResult, bookResult, eventResult, statsResult] =
+        await Promise.all([
         supabase
           .from("profiles")
           .select("id,display_name,email,status,created_at")
@@ -70,22 +74,19 @@ export default function AdminDashboard() {
           .order("created_at", { ascending: false })
           .limit(100),
         supabase.rpc("get_admin_user_stats"),
-      ]);
+        ]);
 
-    if (
-      userResult.error ||
-      bookResult.error ||
-      eventResult.error ||
-      statsResult.error
-    ) {
-      setError(
-        userResult.error?.message ||
-          bookResult.error?.message ||
-          eventResult.error?.message ||
-          statsResult.error?.message ||
-          "Could not load admin data."
-      );
-    }
+      const loadError =
+        userResult.error ||
+        bookResult.error ||
+        eventResult.error ||
+        statsResult.error;
+      if (loadError) {
+        logSafeError("Could not load administrator data:", loadError);
+        const message = safeErrorMessage(loadError, "We couldn't load admin data. Please try again.");
+        setError(message);
+        notify(message, "error");
+      }
 
     const loadedUsers = (userResult.data ?? []) as ProfileRow[];
     const loadedEvents = (eventResult.data ?? []) as unknown as EventRow[];
@@ -118,8 +119,15 @@ export default function AdminDashboard() {
       ),
       reads: stats.reduce((sum, row) => sum + Number(row.read_count), 0),
     });
-    setLoading(false);
-  }, []);
+    } catch (loadError) {
+      logSafeError("Could not load administrator data:", loadError);
+      const message = safeErrorMessage(loadError, "We couldn't load admin data. Please try again.");
+      setError(message);
+      notifyError(loadError, message);
+    } finally {
+      setLoading(false);
+    }
+  }, [notify, notifyError]);
 
   useEffect(() => {
     void load();
@@ -137,14 +145,25 @@ export default function AdminDashboard() {
 
     setBusyUser(target.id);
     setError("");
-    const { error: updateError } = await supabase
-      .from("profiles")
-      .update({ status: next })
-      .eq("id", target.id);
-    setBusyUser(null);
-
-    if (updateError) setError(updateError.message);
-    else await load();
+    try {
+      const { error: updateError } = await supabase
+        .from("profiles")
+        .update({ status: next })
+        .eq("id", target.id);
+      if (updateError) {
+        logSafeError("Could not update account status:", updateError);
+        const message = safeErrorMessage(updateError, "We couldn't update this account. Please try again.");
+        setError(message);
+        notify(message, "error");
+      } else await load();
+    } catch (updateError) {
+      logSafeError("Could not update account status:", updateError);
+      const message = safeErrorMessage(updateError, "We couldn't update this account. Please try again.");
+      setError(message);
+      notifyError(updateError, message);
+    } finally {
+      setBusyUser(null);
+    }
   }
 
   return (

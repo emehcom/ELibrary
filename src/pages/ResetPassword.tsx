@@ -8,6 +8,8 @@ import {
 } from "../lib/supabase";
 import { getAuthRedirect } from "../lib/authRedirect";
 import { useAuth } from "../auth/AuthProvider";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function ResetPassword() {
   const [email, setEmail] = useState("");
@@ -20,6 +22,7 @@ export default function ResetPassword() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { recoveryAuthorized, recoveryLoading, recoverySession } = useAuth();
+  const { notify, notifyError } = useNotifications();
 
   useEffect(() => {
     if (searchParams.get("status") === "invalid") {
@@ -72,17 +75,22 @@ export default function ResetPassword() {
     }
 
     void validateRecoverySession().catch((validationError: unknown) => {
-      console.error("Could not validate password-recovery session:", validationError);
+      logSafeError("Could not validate password-recovery session:", validationError);
       if (active) {
         setMode("request");
-        setError("Could not validate this password-reset session. Request a fresh link.");
+        const message = safeErrorMessage(
+          validationError,
+          "Could not validate this password-reset session. Request a fresh link.",
+        );
+        setError(message);
+        notifyError(validationError, message);
       }
     });
 
     return () => {
       active = false;
     };
-  }, [recoveryAuthorized, recoveryLoading, recoverySession, searchParams]);
+  }, [recoveryAuthorized, recoveryLoading, recoverySession, searchParams, notifyError]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,11 +108,14 @@ export default function ResetPassword() {
         );
 
         if (resetError) {
-          setError(
-            resetError.status === 429
-              ? "Too many recovery emails were requested. Please wait before trying again."
-              : resetError.message,
-          );
+          const message = resetError.status === 429
+            ? "Too many recovery emails were requested. Please wait before trying again."
+            : safeErrorMessage(
+                resetError,
+                "We couldn't send a reset link. Please try again.",
+              );
+          setError(message);
+          notify(message, "error");
         } else {
           setNotice(
             "If an account exists for that email, a password-reset link has been sent. Check your inbox and spam folder."
@@ -155,7 +166,13 @@ export default function ResetPassword() {
         const { data: updatedUser, error: updateError } =
           await recoverySupabase.auth.updateUser({ password });
         if (updateError) {
-          return { error: updateError.message, signOutError: null };
+          return {
+            error: safeErrorMessage(
+              updateError,
+              "We couldn't update your password. Please try again.",
+            ),
+            signOutError: null,
+          };
         }
         if (!updatedUser.user || updatedUser.user.id !== recoverySession.user.id) {
           return {
@@ -171,6 +188,7 @@ export default function ResetPassword() {
 
       if (updateResult.error) {
         setError(updateResult.error);
+        notify(updateResult.error, "error");
       } else {
         setPassword("");
         setConfirmPassword("");
@@ -184,8 +202,13 @@ export default function ResetPassword() {
         });
       }
     } catch (submitError) {
-      console.error("Could not complete password recovery:", submitError);
-      setError("Could not complete password recovery. Please try again.");
+      logSafeError("Could not complete password recovery:", submitError);
+      const message = safeErrorMessage(
+        submitError,
+        "Could not complete password recovery. Please try again.",
+      );
+      setError(message);
+      notifyError(submitError, message);
     } finally {
       setBusy(false);
     }

@@ -4,6 +4,8 @@ import { HashRouter } from "react-router-dom";
 import { Capacitor } from "@capacitor/core";
 import App from "./App";
 import { AuthProvider } from "./auth/AuthProvider";
+import ErrorBoundary from "./components/ErrorBoundary";
+import { NotificationProvider } from "./components/NotificationProvider";
 import "./styles.css";
 import { updateAndroidStatusBar } from "./lib/androidSystemBars";
 
@@ -26,10 +28,14 @@ updateAndroidStatusBar(darkMode);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <HashRouter>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
-    </HashRouter>
+    <NotificationProvider>
+      <ErrorBoundary>
+        <HashRouter>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </HashRouter>
+      </ErrorBoundary>
+    </NotificationProvider>
   </React.StrictMode>,
 );

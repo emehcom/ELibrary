@@ -4,10 +4,13 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { supabase } from "../lib/supabase";
 import { updateAndroidStatusBar } from "../lib/androidSystemBars";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function Account() {
   const { user, displayName, refreshAccount } = useAuth();
   const navigate = useNavigate();
+  const { notify, notifyError } = useNotifications();
   const [name, setName] = useState(displayName ?? "");
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -45,7 +48,9 @@ export default function Account() {
         .maybeSingle();
 
       if (updateError) {
-        setError(`Could not save your name: ${updateError.message}`);
+        const message = safeErrorMessage(updateError, "Could not save your name. Please try again.");
+        setError(message);
+        notify(message, "error");
         return;
       }
       if (!data) {
@@ -56,11 +61,10 @@ export default function Account() {
       await refreshAccount();
       setNotice("Your account name has been saved.");
     } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? `Could not save your name: ${saveError.message}`
-          : "Could not save your name. Please try again.",
-      );
+      logSafeError("Could not save account name:", saveError);
+      const message = safeErrorMessage(saveError, "Could not save your name. Please try again.");
+      setError(message);
+      notifyError(saveError, message);
     } finally {
       setSaving(false);
     }
@@ -72,16 +76,17 @@ export default function Account() {
     try {
       const { error: signOutError } = await supabase.auth.signOut();
       if (signOutError) {
-        setError(`Could not sign out: ${signOutError.message}`);
+        const message = safeErrorMessage(signOutError, "Could not sign out. Please try again.");
+        setError(message);
+        notify(message, "error");
         return;
       }
       navigate("/login", { replace: true });
     } catch (signOutError) {
-      setError(
-        signOutError instanceof Error
-          ? `Could not sign out: ${signOutError.message}`
-          : "Could not sign out. Please try again.",
-      );
+      logSafeError("Could not sign out:", signOutError);
+      const message = safeErrorMessage(signOutError, "Could not sign out. Please try again.");
+      setError(message);
+      notifyError(signOutError, message);
     } finally {
       setSigningOut(false);
     }
@@ -95,24 +100,42 @@ export default function Account() {
 
     setDeleting(true);
     setError("");
+    let deletionCompleted = false;
     try {
       const { error: deleteError } = await supabase.functions.invoke(
         "delete-account",
         { body: {} },
       );
       if (deleteError) {
-        setError(`Could not delete your account: ${deleteError.message}`);
+        const message = safeErrorMessage(deleteError, "Could not delete your account. Please try again.");
+        setError(message);
+        notify(message, "error");
         return;
       }
 
-      await supabase.auth.signOut();
+      deletionCompleted = true;
+      const { error: signOutError } = await supabase.auth.signOut();
+      if (signOutError) {
+        logSafeError("Account was deleted but sign out failed:", signOutError);
+        notify(
+          "Your account was deleted, but we couldn't finish signing you out. Please close this page.",
+          "warning",
+        );
+      }
       navigate("/login", { replace: true });
     } catch (deleteError) {
-      setError(
-        deleteError instanceof Error
-          ? `Could not delete your account: ${deleteError.message}`
-          : "Could not delete your account. Please try again.",
-      );
+      logSafeError("Could not delete account:", deleteError);
+      if (deletionCompleted) {
+        notify(
+          "Your account was deleted, but we couldn't finish signing you out. Please close this page.",
+          "warning",
+        );
+        navigate("/login", { replace: true });
+        return;
+      }
+      const message = safeErrorMessage(deleteError, "Could not delete your account. Please try again.");
+      setError(message);
+      notifyError(deleteError, message);
     } finally {
       setDeleting(false);
     }

@@ -1248,6 +1248,82 @@ button:disabled {
   border: 1px solid #d8e7d0;
 }
 
+.notification-viewport {
+  position: fixed;
+  z-index: 100000;
+  top: max(20px, env(safe-area-inset-top, 0px));
+  right: max(20px, env(safe-area-inset-right, 0px));
+  display: flex;
+  width: min(420px, calc(100vw - 32px));
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.notification-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 14px 14px 14px 16px;
+  border: 1px solid #b9d1b3;
+  border-radius: 12px;
+  background: #e8f2e5;
+  color: #263d2b;
+  box-shadow: 0 12px 32px rgba(28, 48, 34, 0.18);
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: auto;
+  animation: notification-enter 180ms ease-out;
+}
+
+.notification-toast > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: #2f6840;
+}
+
+.notification-toast > span {
+  flex: 1;
+}
+
+.notification-toast button {
+  display: grid;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  margin: -4px -5px 0 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+}
+
+.notification-toast button:hover {
+  background: rgba(37, 83, 48, 0.1);
+}
+
+@keyframes notification-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+:root[data-theme="dark"] .notification-toast {
+  border-color: #527456;
+  background: #253b2b;
+  color: #e1eee0;
+}
+
+:root[data-theme="dark"] .notification-toast > svg {
+  color: #a7d4a9;
+}
+
 /* =========================================
    7. BOOK DETAILS
 ========================================= */

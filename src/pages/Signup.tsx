@@ -4,6 +4,8 @@ import { BookOpen } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { getAuthRedirect } from "../lib/authRedirect";
+import { useNotifications } from "../components/NotificationProvider";
+import { safeErrorMessage, logSafeError } from "../lib/errors";
 
 export default function Signup() {
   const [name, setName] = useState("");
@@ -14,6 +16,7 @@ export default function Signup() {
   const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const navigate = useNavigate();
+  const { notify } = useNotifications();
 
   async function resendConfirmation() {
     const normalizedEmail = email.trim().toLowerCase();
@@ -28,15 +31,24 @@ export default function Signup() {
         options: { emailRedirectTo: getAuthRedirect("signup") },
       });
       if (resendError) {
-        setError(
-          resendError.status === 429
-            ? "Too many verification emails were requested. Please wait before trying again."
-            : resendError.message,
-        );
+        const message = resendError.status === 429
+          ? "Too many verification emails were requested. Please wait before trying again."
+          : safeErrorMessage(
+              resendError,
+              "Unable to request another verification email right now.",
+            );
+        setError(message);
+        notify(message, "error");
       }
       else setNotice("A new verification email has been requested. Check your inbox and spam folder.");
-    } catch {
-      setError("Unable to request another verification email right now.");
+    } catch (error) {
+      logSafeError("Verification email request failed:", error);
+      const message = safeErrorMessage(
+        error,
+        "Unable to request another verification email right now.",
+      );
+      setError(message);
+      notify(message, "error");
     } finally {
       setResending(false);
     }
@@ -50,12 +62,16 @@ export default function Signup() {
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!isSupabaseConfigured) {
-      setError("Supabase is not configured. Check your environment variables.");
+      const message = "Account creation is temporarily unavailable. Please try again later.";
+      setError(message);
+      notify(message, "error");
       return;
     }
 
     if (password.length < 12) {
-      setError("Use a password with at least 12 characters.");
+      const message = "Use a password with at least 12 characters.";
+      setError(message);
+      notify(message, "error");
       return;
     }
 
@@ -72,11 +88,14 @@ export default function Signup() {
       });
 
       if (authError) {
-        setError(
-          authError.status === 429
-            ? "Too many account or verification requests. Please wait before trying again."
-            : authError.message,
-        );
+        const message = authError.status === 429
+          ? "Too many account or verification requests. Please wait before trying again."
+          : safeErrorMessage(
+              authError,
+              "We couldn't create your account. Please try again.",
+            );
+        setError(message);
+        notify(message, "error");
         return;
       }
 
@@ -88,8 +107,14 @@ export default function Signup() {
       setNotice(
         "Your account request was submitted. Check your email and spam folder, then click the confirmation link to activate your account."
       );
-    } catch {
-      setError("Something went wrong while creating your account. Please try again.");
+    } catch (error) {
+      logSafeError("Account creation failed:", error);
+      const message = safeErrorMessage(
+        error,
+        "Something went wrong while creating your account. Please try again.",
+      );
+      setError(message);
+      notify(message, "error");
     } finally {
       setBusy(false);
     }
