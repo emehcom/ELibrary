@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Search,
   UploadCloud,
+  WalletCards,
 } from "lucide-react";
 import {
   Link,
@@ -185,6 +186,7 @@ export default function Layout() {
             <NavLink to="/books"><Search size={16} /> Explore</NavLink>
             <NavLink to="/upload"><UploadCloud size={16} /> Upload</NavLink>
             <NavLink to="/dashboard"><LayoutDashboard size={16} /> My library</NavLink>
+            <NavLink to="/finance"><WalletCards size={16} /> Finance</NavLink>
             {role === "admin" && (
               <NavLink to="/admin"><LayoutDashboard size={16} /> Admin</NavLink>
             )}

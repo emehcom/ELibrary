@@ -6,6 +6,15 @@ verify_jwt = true
 [functions.delete-account]
 verify_jwt = true
 
+[functions.flutterwave-payment-webhook]
+verify_jwt = false
+
+[functions.flutterwave-payout-webhook]
+verify_jwt = false
+
+[functions.dispatch-payouts]
+verify_jwt = true
+
 [functions.favour-chat]
 enabled = true
 verify_jwt = false

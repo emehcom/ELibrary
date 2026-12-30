@@ -165,22 +165,25 @@ export default function AdminBulkUpload() {
         if (storageError) throw storageError;
         storageUploaded = true;
 
-        const { error: insertError } = await supabase.from("books").insert({
-          id: book.id,
-          uploader_id: user.id,
-          title: book.title.trim(),
-          author: book.author.trim(),
-          description: book.description.trim() || null,
-          category: book.category,
-          page_count: Number(book.pageCount),
-          file_path: filePath,
-          file_size: book.file.size,
-          allow_reading: true,
-          allow_download: true,
-          status: "published",
-        });
-
+        const { data, error: insertError } = await supabase.functions.invoke(
+          "submit-free-book",
+          {
+            body: {
+              title: book.title.trim(),
+              author: book.author.trim(),
+              description: book.description.trim() || null,
+              category: book.category,
+              pageCount: Number(book.pageCount),
+              filePath,
+              allowReading: true,
+              allowDownload: true,
+            },
+          },
+        );
         if (insertError) throw insertError;
+        if (typeof data?.bookId !== "string") {
+          throw new Error("Book submission did not return an ID.");
+        }
 
         setBooks((current) =>
           current.map((item) =>

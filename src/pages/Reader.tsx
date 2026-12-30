@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
@@ -98,6 +98,7 @@ export default function Reader() {
 
   const [book, setBook] = useState<Book | null>(null);
   const [url, setUrl] = useState("");
+  const [accessToken, setAccessToken] = useState("");
   const [error, setError] = useState("");
   const [scale, setScale] = useState(1);
   const [pageNumber, setPageNumber] = useState(1);
@@ -117,6 +118,12 @@ export default function Reader() {
   const speechSessionRef = useRef(0);
   const pinchDistanceRef = useRef<number | null>(null);
   const pinchScaleRef = useRef(1);
+  const pdfFile = useMemo(
+    () => url && accessToken
+      ? { url, httpHeaders: { Authorization: `Bearer ${accessToken}` } }
+      : null,
+    [url, accessToken],
+  );
 
   const scrollToPage = useCallback((page: number) => {
     const stage = stageRef.current;
@@ -130,6 +137,13 @@ export default function Reader() {
       behavior: "smooth",
       block: "start",
     });
+  }, []);
+
+  useEffect(() => {
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, session) => setAccessToken(session?.access_token ?? ""),
+    );
+    return () => authListener.subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
@@ -199,6 +213,7 @@ export default function Reader() {
       setError("");
       setSpeechError("");
       setUrl("");
+      setAccessToken("");
       setBook(null);
       setPdfLoading(true);
       setNumPages(0);
@@ -210,53 +225,36 @@ export default function Reader() {
         return;
       }
 
-      const { data: found, error: findError } = await supabase
-        .from("books")
-        .select("*")
-        .eq("id", id)
-        .eq("status", "published")
-        .maybeSingle();
-
-      if (!active) return;
-
-      if (findError || !found) {
-        if (findError) {
-          logSafeError("Could not load book for reading:", findError);
-          const message = safeErrorMessage(findError, "We couldn't load this book right now. Please try again.");
-          setError(message);
-          notify(message, "error");
-        } else {
-          setError("This book is not available.");
-        }
-        setLoading(false);
-        return;
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (sessionError || !token) {
+        throw sessionError ?? new Error("Sign in again to read this book.");
       }
-
-      const item = found as Book;
-      setBook(item);
-
-      if (!item.allow_reading) {
-        setError("The uploader has not enabled online reading for this book.");
-        setLoading(false);
-        return;
-      }
-
-      const { data, error: signedError } = await supabase.functions.invoke(
-        "get-book-url",
-        { body: { bookId: item.id, action: "read" } },
+      const gatewayUrl = new URL(
+        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-book-url`,
       );
-
-      if (!active) return;
-
-      if (signedError || !data?.signedUrl) {
-        logSafeError("Could not prepare PDF for reading:", signedError ?? data?.error);
-        const message = safeErrorMessage(signedError ?? data?.error, "We couldn't open this book right now. Please try again.");
-        setError(message);
-        notify(message, "error");
-      } else {
-        setUrl(data.signedUrl);
-        setPdfLoading(true);
+      gatewayUrl.searchParams.set("bookId", id);
+      gatewayUrl.searchParams.set("action", "read");
+      gatewayUrl.searchParams.set("format", "metadata");
+      const response = await fetch(gatewayUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.book) {
+        throw new Error(
+          typeof result?.error === "string"
+            ? result.error
+            : "This book is not available.",
+        );
       }
+      if (!active) return;
+      const item = result.book as Book;
+      setBook(item);
+      setAccessToken(token);
+      setUrl(
+        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-book-url?bookId=${encodeURIComponent(item.id)}&action=read`,
+      );
+      setPdfLoading(true);
 
       setLoading(false);
     }
@@ -592,7 +590,7 @@ export default function Reader() {
 
             {url && (
               <Document
-                file={url}
+                        file={pdfFile ?? undefined}
                 onLoadSuccess={onDocumentLoadSuccess}
                 onLoadError={onDocumentLoadError}
                 loading=""

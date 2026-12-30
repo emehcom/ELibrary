@@ -1,6 +1,7 @@
 import { BookOpen } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Book } from "../types";
+import { formatMinorCurrency } from "../lib/money";
 
 export default function BookCard({ book }: { book: Book }) {
   return (
@@ -14,6 +15,11 @@ export default function BookCard({ book }: { book: Book }) {
         <div className="book-category">{book.category || "General"}</div>
         <Link to={`/books/${book.id}`} className="book-title">{book.title}</Link>
         <p className="book-author">{book.author}</p>
+        <span className="book-price">
+          {book.publishing_type === "paid" && book.price_minor !== null && book.currency
+            ? formatMinorCurrency(book.price_minor, book.currency)
+            : "Free"}
+        </span>
       </div>
     </article>
   );

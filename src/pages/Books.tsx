@@ -19,7 +19,7 @@ export default function Books() {
     try {
       const { data, error: fetchError } = await supabase
         .from("books")
-        .select("*")
+        .select("id,title,author,description,category,page_count,cover_url,file_size,allow_reading,allow_download,status,publishing_type,paid_review_state,price_minor,currency,created_at")
         .eq("status", "published")
         .order("created_at", { ascending: false });
 

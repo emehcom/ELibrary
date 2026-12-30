@@ -214,23 +214,24 @@ export default function Upload() {
       const { data: coverData } = supabase.storage
         .from("book-covers")
         .getPublicUrl(coverPath);
-      const { data, error: insertError } = await supabase.from("books").insert({
-        id,
-        uploader_id: user.id,
-        title: title.trim(),
-        author: author.trim(),
-        description: description.trim() || null,
-        category,
-        page_count: pageCount,
-        file_path: filePath,
-        file_size: file.size,
-        cover_url: coverData.publicUrl,
-        allow_reading: true,
-        allow_download: true,
-        status: "published",
-      }).select("id").single();
+      const { data, error: insertError } = await supabase.functions.invoke(
+        "submit-free-book",
+        {
+          body: {
+            title: title.trim(),
+            author: author.trim(),
+            description: description.trim() || null,
+            category,
+            pageCount,
+            filePath,
+            coverUrl: coverData.publicUrl,
+            allowReading: true,
+            allowDownload: true,
+          },
+        },
+      );
 
-      if (insertError) {
+      if (insertError || typeof data?.bookId !== "string") {
         const [pdfCleanup, coverCleanup] = await Promise.all([
           supabase.storage.from("book-pdfs").remove([filePath]),
           supabase.storage.from("book-covers").remove([coverPath]),
@@ -239,7 +240,7 @@ export default function Upload() {
         if (coverCleanup.error) logSafeError("Could not clean up incomplete thumbnail upload:", coverCleanup.error);
         const cleanupFailed = Boolean(pdfCleanup.error || coverCleanup.error);
         const message = safeErrorMessage(
-          insertError,
+          insertError ?? new Error("Book submission did not return an ID."),
           cleanupFailed
             ? "Your book could not be published. Please try again. Some uploaded files may need to be removed."
             : "Your book could not be published. Please try again.",
@@ -249,7 +250,7 @@ export default function Upload() {
         return;
       }
 
-      navigate(`/books/${data.id}`);
+      navigate(`/books/${data.bookId}`);
     } catch (uploadError) {
       logSafeError("Could not complete book upload:", uploadError);
       const message = safeErrorMessage(uploadError, "Your upload could not be completed. Please try again.");

@@ -19,12 +19,7 @@ export default function Dashboard() {
   const loadBooks = useCallback(async () => {
     if (!user) return;
     try {
-      const { data, error } = await supabase
-        .from("books")
-        .select("*")
-        .eq("uploader_id", user.id)
-        .neq("status", "removed")
-        .order("created_at", { ascending: false });
+      const { data, error } = await supabase.rpc("get_my_books");
       if (error) {
         logSafeError("Could not load dashboard books:", error);
         const message = safeErrorMessage(error, "We couldn't load your books right now. Please try again.");
@@ -32,7 +27,7 @@ export default function Dashboard() {
         notify(message, "error");
       } else {
         setErrorMessage("");
-        setBooks((data ?? []) as Book[]);
+        setBooks(((data ?? []) as Book[]).filter((book) => book.status !== "removed"));
       }
     } catch (error) {
       logSafeError("Could not load dashboard books:", error);

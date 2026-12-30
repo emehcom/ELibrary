@@ -16,6 +16,8 @@ import Reader from "./pages/Reader";
 import ResetPassword from "./pages/ResetPassword";
 import AuthCallback from "./pages/AuthCallback";
 import { isSupabaseConfigured } from "./lib/supabase";
+import Finance from "./pages/Finance";
+import SellBook from "./pages/SellBook";
 
 function LandingRedirect() {
   const { user, loading } = useAuth();
@@ -69,6 +71,8 @@ export default function App() {
             <Route path="/upload" element={<Upload />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/account" element={<Account />} />
+            <Route path="/finance" element={<Finance />} />
+            <Route path="/finance/sell-a-book" element={<SellBook />} />
             <Route path="/read/:id" element={<Reader />} />
 
             <Route element={<AdminRoute />}>

@@ -1,46 +1,104 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "../_shared/cors.ts";
+import {
+  isResponse,
+  jsonResponse,
+  requireMarketplaceUser,
+} from "../_shared/marketplace.ts";
+
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405, headers: corsHeaders });
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader) return Response.json({ error: "Sign in required" }, { status: 401, headers: corsHeaders });
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } }, auth: { persistSession: false } });
-  const adminClient = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: authData, error: authError } = await userClient.auth.getUser();
-  if (authError || !authData.user) return Response.json({ error: "Invalid session" }, { status: 401, headers: corsHeaders });
-  const userId = authData.user.id;
-  const { data: books, error: booksError } = await adminClient
-    .from("books")
-    .select("id,file_path,cover_url")
-    .eq("uploader_id", userId);
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+  if (req.method !== "POST") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+  const context = await requireMarketplaceUser(req, true);
+  if (isResponse(context)) return context;
+
+  const userId = context.user.id;
+  const { error: closeError } = await context.adminClient.rpc(
+    "close_marketplace_account",
+    { p_user_id: userId },
+  );
+  if (closeError) {
+    console.error("Could not close marketplace account", closeError);
+    return jsonResponse({
+      error: "Account closure could not be completed. No files were removed.",
+    }, 500);
+  }
+
+  const { data: books, error: booksError } = await context.adminClient.rpc(
+    "get_account_closure_books",
+    { p_user_id: userId },
+  );
   if (booksError) {
-    return Response.json({ error: "Could not find uploaded books. Account was not deleted." }, { status: 500, headers: corsHeaders });
+    console.error("Could not enumerate account books", booksError);
+    return jsonResponse({
+      error: "Account was closed, but file cleanup could not be completed. Retry account closure.",
+    }, 500);
   }
-
-  const pdfPaths = (books ?? []).map((book: { file_path: string }) => book.file_path);
-  const coverPaths = (books ?? [])
-    .filter((book: { id: string; cover_url: string | null }) =>
-      book.cover_url === `${url}/storage/v1/object/public/book-covers/${userId}/${book.id}.jpg`,
+  const freePdfPaths = (books ?? [])
+    .filter((book) =>
+      book.publishing_type === "free" &&
+      typeof book.file_path === "string" &&
+      book.file_path.startsWith(`${userId}/`) &&
+      !book.file_path.includes("..")
     )
-    .map((book: { id: string }) => `${userId}/${book.id}.jpg`);
+    .map((book) => book.file_path);
+  const { data: stagingObjects, error: stagingListError } = await context.adminClient
+    .storage
+    .from("book-pdfs")
+    .list(`${userId}/paid-staging`, { limit: 1000 });
+  if (stagingListError) {
+    console.error("Could not enumerate paid staging files", stagingListError);
+    return jsonResponse({
+      error: "Account was closed, but file cleanup could not be completed. Retry account closure.",
+    }, 500);
+  }
+  const paidStagingPaths = (stagingObjects ?? [])
+    .filter((entry) => entry.id && entry.name.endsWith(".pdf"))
+    .map((entry) => `${userId}/paid-staging/${entry.name}`);
 
-  if (coverPaths.length) {
-    const { error: removeError } = await adminClient.storage.from("book-covers").remove(coverPaths);
-    if (removeError) {
-      return Response.json({ error: "Could not clean up book thumbnails. Account was not deleted." }, { status: 500, headers: corsHeaders });
-    }
-  }
+  const coverPaths = (books ?? [])
+    .filter((book) => book.publishing_type === "free")
+    .flatMap((book) => {
+      const expectedPath = `${userId}/${book.id}.jpg`;
+      const expectedUrl = context.adminClient.storage
+        .from("book-covers")
+        .getPublicUrl(expectedPath).data.publicUrl;
+      return book.cover_url === expectedUrl ? [expectedPath] : [];
+    });
+
+  const pdfPaths = [...new Set([...freePdfPaths, ...paidStagingPaths])];
   if (pdfPaths.length) {
-    const { error: removeError } = await adminClient.storage.from("book-pdfs").remove(pdfPaths);
+    const { error: removeError } = await context.adminClient.storage
+      .from("book-pdfs")
+      .remove(pdfPaths);
     if (removeError) {
-      return Response.json({ error: "Could not clean up uploaded PDFs. Account was not deleted." }, { status: 500, headers: corsHeaders });
+      console.error("Could not remove free or staging PDFs during closure", removeError);
+      return jsonResponse({
+        error: "Account was closed, but file cleanup could not be completed. Retry account closure.",
+      }, 500);
     }
   }
-  const { error: deleteError } = await adminClient.auth.admin.deleteUser(userId);
-  if (deleteError) return Response.json({ error: "Account deletion failed" }, { status: 500, headers: corsHeaders });
-  return Response.json({ success: true }, { headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  if (coverPaths.length) {
+    const { error: removeError } = await context.adminClient.storage
+      .from("book-covers")
+      .remove(coverPaths);
+    if (removeError) {
+      console.error("Could not remove free book covers during closure", removeError);
+      return jsonResponse({
+        error: "Account was closed, but file cleanup could not be completed. Retry account closure.",
+      }, 500);
+    }
+  }
+
+  const { error: deleteError } = await context.adminClient.auth.admin.deleteUser(userId);
+  if (deleteError) {
+    console.error("Could not remove closed auth account", deleteError);
+    return jsonResponse({
+      error: "Account was deactivated, but authentication cleanup failed. Contact support.",
+    }, 500);
+  }
+  return jsonResponse({ success: true });
 });
